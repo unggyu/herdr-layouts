@@ -1,3 +1,4 @@
+// Based on kppv/herdr-mac-native. Modified in herdr-layouts to handle tab move shortcuts.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, nextCommand } from "herdr";

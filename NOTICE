@@ -1,0 +1,62 @@
+Mac Native for Herdr
+
+This repository is licensed under the Apache License 2.0 (see LICENSE).
+
+1. Herdr app (Apache-2.0)
+
+Source: https://github.com/herdrdev/herdr-app
+
+The mods in mods/ are clones of mods shipped with the Herdr app (version
+0.1.18), modified for this layout:
+
+- mods/mac-native-spaces  <- spaces-tabs
+- mods/mac-native-agents  <- agents
+- mods/mac-native-chrome  <- workspace-chrome
+- mods/mac-native-tabs    <- tabs
+- mods/mac-native-status  <- workspace-status
+
+Changes: their own backgrounds and borders removed (the layout draws rounded
+cards), text sizes and weights, the accent color on the selected space, tab
+and agent, a fading overlay scrollbar (overlay-scroll.js, new), the tab bar
+restyled as a segmented control with round buttons, no wheel-to-switch on
+tabs, and a stack of pane icons on tabs with several panes (new). The
+layouts in layouts/ are new, built on the structure of Herdr's `main` layout.
+Each mod's mod.json records the mod it was cloned from in `cloned_from`.
+
+2. Lucide icons (ISC)
+
+Source: https://github.com/lucide-icons/lucide
+
+The SVG icons in mods/mac-native-chrome/ came unchanged with Herdr's
+workspace-chrome mod. Those marked as Lucide icons (chevron-down, chevron-right,
+check, circle-check, clock, folder, git-branch, layers, minus, panel-bottom,
+panel-left, panel-right, pin, pin-off, plus, settings, square, square-pen, x)
+are licensed under the ISC license:
+
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part
+of Feather (MIT). All other copyright (c) for Lucide are held by Lucide
+Contributors 2022.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+
+The other icons in mods/ (branch, files, file-text, git-compare, monitor,
+server, search, sidebar, spinner, terminal, archive, chevron-left,
+folder-plus, win-*) came with the Herdr app under its Apache-2.0 license.
+
+3. Fonts
+
+The layouts ask for SF Mono and the system UI font. No font files are
+included: SF Mono is Apple's and may not be redistributed. Without it the
+terminals fall back to JetBrains Mono, which ships with Herdr.

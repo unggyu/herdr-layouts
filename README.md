@@ -1,6 +1,6 @@
 # Herdr Mac Native Glass Custom
 
-Windows x64와 WSL에서 사용하는 Herdr 커스텀 레이아웃입니다. 설치된 `mac-native-glass`를 기준으로 유리 효과, 사이드바, 탭과 Files·Changes 패널을 유지하면서 `herdr-layouts`의 작업 흐름을 추가했습니다.
+Windows x64와 WSL에서 사용하는 Herdr 커스텀 레이아웃입니다. 원본의 유리 효과, 사이드바, 탭과 Files·Changes 패널을 유지하면서 `herdr-layouts`의 작업 흐름을 추가했습니다. [원본 kppv/herdr-mac-native](https://github.com/kppv/herdr-mac-native/tree/main)
 
 | 기능 | 조작 |
 |---|---|

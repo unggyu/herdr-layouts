@@ -15,7 +15,7 @@ def build(runtime_dir=None):
     stage=ROOT/'build'/profile['artifact']
     if stage.exists():shutil.rmtree(stage)
     stage.mkdir(parents=True)
-    for name in ['install.py','install.cmd','README.md','NOTICE.md','LICENSE']:
+    for name in ['install.py','install.cmd','README.md','NOTICE','NOTICE.md','LICENSE']:
         shutil.copy2(ROOT/name,stage/name)
     shutil.copy2(ROOT/'keys.patch.json',stage/'keys.patch.json')
     # Copy only version-controlled source folders, never local service state.
