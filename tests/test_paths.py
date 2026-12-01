@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"payload/mods/wsl-clipboard"))
@@ -56,6 +57,23 @@ class PathOpeningTests(unittest.TestCase):
             open_path.windows_path('/home/demo/file.zip',None)
         with self.assertRaises(ValueError):
             open_path.windows_path('',None)
+
+    @patch("open_path.os.path.exists", return_value=True)
+    @patch("open_path.pane_wsl_context", return_value=("Ubuntu", "/home/demo/active"))
+    def test_relative_wsl_path_uses_current_pane_context(self, context, exists):
+        info = {"pid": 123, "cwd": r"C:\Users\Demo", "foreground": {"name": "wsl.exe"}}
+        self.assertEqual(
+            open_path.resolve_pane_path("src/main.py", info, {}, {}),
+            open_path.windows_path("src/main.py", "Ubuntu", "/home/demo/active"),
+        )
+        context.assert_called_once_with(123, {})
+
+    @patch("open_path.os.path.exists", return_value=True)
+    @patch("open_path.pane_wsl_context")
+    def test_mounted_drive_path_does_not_query_wsl(self, context, exists):
+        info = {"pid": 123, "foreground": {"name": "wsl.exe"}}
+        self.assertEqual(open_path.resolve_pane_path("/mnt/c/Windows", info, {}, {}), r"C:\Windows")
+        context.assert_not_called()
 
 
 if __name__=='__main__':unittest.main()

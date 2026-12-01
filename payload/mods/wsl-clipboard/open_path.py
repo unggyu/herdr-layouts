@@ -1,5 +1,6 @@
 """Resolve a selected WSL/Windows path and reveal it in Windows Explorer."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import ntpath
 import os
@@ -98,6 +99,61 @@ def resolve_existing_path(text, distro, cwd='', exists=None):
     raise ValueError('파일을 찾지 못했습니다. 경로 전체를 선택해주세요.')
 
 
+def wsl_mount_path(path):
+    return f"/mnt/{path.drive[0].lower()}/{path.as_posix()[3:]}"
+
+
+def pane_wsl_context(pid, flags):
+    system32 = Path(os.environ["SystemRoot"]) / "System32"
+    wsl = system32 / "wsl.exe"
+    helper = wsl_mount_path(Path(__file__).with_name("pane_wsl.py"))
+    powershell = wsl_mount_path(system32 / "WindowsPowerShell/v1.0/powershell.exe")
+    try:
+        output = subprocess.run([str(wsl), "--list", "--running", "--quiet"],
+                                capture_output=True, timeout=5, check=True, **flags).stdout
+    except (subprocess.SubprocessError, OSError):
+        return None
+    encoding = "utf-16-le" if b"\0" in output else "utf-8"
+    distros = [name for line in output.decode(encoding, errors="replace").splitlines()
+               if (name := line.strip().lstrip("\ufeff")) and not name.startswith("docker-")]
+
+    def lookup(distro):
+        try:
+            result = subprocess.run([str(wsl), "-d", distro, "--exec", "/usr/bin/python3",
+                                     helper, str(pid), powershell], capture_output=True, timeout=18,
+                                    check=True, **flags)
+            cwd = json.loads(result.stdout)
+            return (distro, cwd) if isinstance(cwd, str) and cwd.startswith("/") else None
+        except (subprocess.SubprocessError, OSError, ValueError):
+            return None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        matches = [match for match in pool.map(lookup, distros) if match]
+    return matches[0] if len(matches) == 1 else None
+
+
+def resolve_pane_path(text, info, labels, flags):
+    cwd = info.get("cwd") or ""
+    value = selected_path(text)
+    uri = urlparse(value) if value.startswith("file://") else None
+    if uri:
+        value = unquote(uri.path)
+    fixed_path = (
+        re.match(r"^/?[A-Za-z]:[\\/]|^/mnt/[A-Za-z](?:/|$)", value)
+        or value.startswith(("\\\\", "//"))
+        or (uri and uri.netloc)
+    )
+    foreground = (info.get("foreground") or {}).get("name", "").lower()
+    known_distro = labels.get("recovery.wsl-distro")
+    may_be_wsl = value.startswith(("/", "~/")) or foreground == "wsl.exe" or known_distro
+    if not fixed_path and info.get("pid") and may_be_wsl:
+        context = pane_wsl_context(info["pid"], flags)
+        if context:
+            distro, linux_cwd = context
+            return resolve_existing_path(text, distro, linux_cwd)
+    return resolve_existing_path(text, known_distro, labels.get("recovery.linux-cwd") or cwd)
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('terminal')
@@ -120,9 +176,7 @@ def main():
         text=json.loads(r.stdout).get('text') or ''
     else:
         text=args.path
-    distro=labels.get('recovery.wsl-distro')
-    cwd=labels.get('recovery.linux-cwd') or info.get('cwd','')
-    target=resolve_existing_path(text,distro,cwd)
+    target=resolve_pane_path(text, info, labels, flags)
     if not args.check_only:
         if args.action == 'open' or os.path.isdir(target):
             os.startfile(target, 'open')

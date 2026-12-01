@@ -1,13 +1,16 @@
 {
-  "layout": "tabs",
-  "artifact": "Herdr-Terminals-Custom",
+  "layout": "mac-native-glass",
+  "artifact": "Herdr-Mac-Native-Glass-Custom",
   "mods": [
-    "terminals-bar-movable",
+    "mac-native-chrome",
+    "mac-native-spaces",
+    "mac-native-agents",
+    "mac-native-tabs",
+    "mac-native-status",
+    "mac-native-toast",
     "menu-files",
     "terminals-pane-files",
     "wsl-clipboard",
-    "session-restore",
-    "sync-panes",
-    "session-history"
+    "sync-panes"
   ]
 }

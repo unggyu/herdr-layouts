@@ -1,0 +1,262 @@
+{
+  "id": "root",
+  "type": "row",
+  "preview": "layouts/mac-native-glass.png",
+  "theme": "graphite",
+  "children": [
+    {
+      "id": "sidebar",
+      "type": "column",
+      "children": [
+        {
+          "id": "brand",
+          "type": "block",
+          "content": {
+            "mod": "mac-native-chrome"
+          },
+          "size": {
+            "px": 46
+          },
+          "window_drag": true
+        },
+        {
+          "id": "sidebar-lists",
+          "type": "column",
+          "children": [
+            {
+              "id": "spaces",
+              "type": "block",
+              "content": {
+                "mod": "mac-native-spaces"
+              },
+              "size": {
+                "weight": 1
+              },
+              "min": 90
+            },
+            {
+              "id": "agents",
+              "type": "block",
+              "content": {
+                "mod": "mac-native-agents"
+              },
+              "size": {
+                "weight": 1
+              },
+              "min": 90
+            }
+          ]
+        },
+        {
+          "id": "sidebar-footer",
+          "type": "block",
+          "content": {
+            "mod": "mac-native-chrome",
+            "props": {
+              "footer": true
+            }
+          },
+          "size": {
+            "px": 69
+          }
+        }
+      ],
+      "size": {
+        "px": 268
+      },
+      "min": 44,
+      "max": 480,
+      "background": "#00000059",
+      "resizable": false,
+      "radius": 18,
+      "border": {
+        "width": 1,
+        "color": "#ffffff2e"
+      }
+    },
+    {
+      "id": "work",
+      "type": "column",
+      "children": [
+        {
+          "id": "tabs",
+          "type": "block",
+          "content": {
+            "mod": "mac-native-tabs"
+          },
+          "size": {
+            "px": 36
+          },
+          "window_drag": true
+        },
+        {
+          "id": "work-body",
+          "type": "row",
+          "children": [
+            {
+              "id": "main",
+              "type": "block",
+              "content": {
+                "tab": "active",
+                "pane": {
+                  "header": {
+                    "content": {
+                      "mod": "pane"
+                    },
+                    "reveal": "always",
+                    "height": 30,
+                    "position": "top"
+                  },
+                  "background": "#00000073",
+                  "border": {
+                    "width": 1,
+                    "color": "#ffffff24"
+                  },
+                  "focus": {
+                    "width": 1,
+                    "color": "#ffffff40"
+                  },
+                  "radius": 14,
+                  "gap": 6,
+                  "lone": true
+                }
+              }
+            },
+            {
+              "id": "panel",
+              "type": "column",
+              "children": [
+                {
+                  "id": "panel-body",
+                  "type": "stack",
+                  "children": [
+                    {
+                      "id": "files",
+                      "type": "block",
+                      "content": {
+                        "mod": "files"
+                      }
+                    },
+                    {
+                      "id": "changes",
+                      "type": "block",
+                      "content": {
+                        "mod": "changes"
+                      }
+                    }
+                  ],
+                  "active": "files"
+                }
+              ],
+              "size": {
+                "px": 368
+              },
+              "min": 280,
+              "max": 900,
+              "hidden": true,
+              "background": "#00000073",
+              "radius": 14,
+              "border": {
+                "width": 1,
+                "color": "#ffffff24"
+              }
+            }
+          ],
+          "padding": 0,
+          "gap": 6
+        },
+        {
+          "id": "status",
+          "type": "block",
+          "content": {
+            "mod": "mac-native-status"
+          },
+          "size": {
+            "px": 30
+          },
+          "background": "#00000059",
+          "radius": 12,
+          "border": {
+            "width": 1,
+            "color": "#ffffff2e"
+          }
+        },
+        {
+          "id": "wsl-clipboard-service",
+          "type": "block",
+          "size": {
+            "px": 0
+          },
+          "content": {
+            "mod": "wsl-clipboard"
+          }
+        }
+      ],
+      "resizable": false,
+      "padding": [
+        0,
+        0
+      ],
+      "gap": 6
+    }
+  ],
+  "background": "canvas",
+  "colors": {
+    "selection": "#3e638c",
+    "background": "#17191d00",
+    "canvas": "#00000066",
+    "chrome": "#00000059",
+    "surface": "#262626",
+    "popover": "#2c2c2e",
+    "raised": "#3a3a3c",
+    "hover": "#ffffff0a",
+    "selected": "#ffffff12",
+    "border": "#ffffff14",
+    "input": "#ffffff24",
+    "muted": "#ffffff8c",
+    "dim": "#ffffff47",
+    "accent": "#0a84ff",
+    "accent_foreground": "#ffffff",
+    "solid": "#0a84ff",
+    "solid_foreground": "#ffffff",
+    "working": "#0a84ff",
+    "ansi0": "#1a1a1a",
+    "ansi1": "#cc372e",
+    "ansi2": "#26a439",
+    "ansi3": "#cdac08",
+    "ansi4": "#0869cb",
+    "ansi5": "#9647bf",
+    "ansi6": "#479ec2",
+    "ansi7": "#98989d",
+    "ansi8": "#464646",
+    "ansi9": "#ff453a",
+    "ansi10": "#32d74b",
+    "ansi11": "#ffd60a",
+    "ansi12": "#0a84ff",
+    "ansi13": "#bf5af2",
+    "ansi14": "#76d6ff",
+    "ansi15": "#ffffff"
+  },
+  "terminal_padding": [
+    14,
+    12
+  ],
+  "divider": {
+    "width": 0,
+    "color": "#00000000"
+  },
+  "titlebar": "none",
+  "traffic_lights": [
+    22,
+    26
+  ],
+  "ui_font": ".SystemUIFont",
+  "font": "SF Mono",
+  "padding": 8,
+  "gap": 8,
+  "font_size": 13,
+  "window_blur": true,
+  "terminal_opacity": 0,
+  "toast": "mac-native-toast",
+  "terminal_menu": "menu-files"
+}
