@@ -1,4 +1,4 @@
-"""Arrange one Herdr tab in rows of equal-sized panes."""
+"""Arrange one Herdr tab in equal-width columns, filling any short last row."""
 
 import importlib.util
 import json
@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 
 MAX_COLUMNS = 8
+GRID_ORDER = "herdr_layouts_grid_order"
 
 
 def pane_nodes(node):
@@ -24,23 +25,54 @@ def pane_nodes(node):
 
 
 def grid_root(root, panes):
-    # Each blank slot occupies the same space and gap as a pane. Empty rows
-    # do not create a terminal or a focus target.
     cells = [{**pane, "size": {"weight": 1}} for pane in panes]
     columns = 4 if len(cells) < MAX_COLUMNS else MAX_COLUMNS
     if len(cells) <= columns:
         return {**root, "type": "row", "children": cells}
 
-    def grid_node(name, children):
+    def grid_node(name, axis, children, weight=1):
         ident = uuid5(NAMESPACE_URL, f"herdr-pane-grid/{root['id']}/{name}").hex
-        return {"id": f"grid-{ident}", "type": "row", "children": children, "size": {"weight": 1}}
+        return {"id": f"grid-{ident}", "type": axis, "children": children, "size": {"weight": weight}}
 
-    rows = []
-    for start in range(0, len(cells), columns):
-        row = cells[start:start + columns]
-        row.extend(grid_node(f"space-{i}", []) for i in range(len(row), columns))
-        rows.append(grid_node(f"row-{start // columns}", row))
+    full_rows, remainder = divmod(len(cells), columns)
+    regular_rows = full_rows - 1 if remainder else full_rows
+    rows = [
+        grid_node(f"row-{row}", "row", cells[row * columns:(row + 1) * columns])
+        for row in range(regular_rows)
+    ]
+    if remainder:
+        # Combine the last two rows in one band. Only columns with an
+        # extra pane split vertically, and the others fill the band's height.
+        upper = cells[regular_rows * columns:full_rows * columns]
+        lower = cells[full_rows * columns:]
+        for index, pane in enumerate(lower):
+            upper[index] = grid_node(f"last-column-{index}", "column", [upper[index], pane])
+        if not rows:
+            return {**root, "type": "row", "children": upper}
+        rows.append(grid_node("last-two-rows", "row", upper, weight=2))
     return {**root, "type": "column", "children": rows}
+
+
+def ordered_panes(tab, panes):
+    order = tab.get(GRID_ORDER)
+    if not isinstance(order, dict):
+        return list(panes.values())
+    rows, tree = order.get("rows"), order.get("tree")
+    if any(not isinstance(ids, list) or not all(isinstance(ident, str) for ident in ids) for ids in (rows, tree)):
+        return list(panes.values())
+    known = set(rows)
+    if len(known) != len(rows) or len(known) != len(tree) or known != set(tree):
+        return list(panes.values())
+
+    # Removing a pane can collapse a column, but preserves traversal order.
+    # Map the surviving occupants back to their row positions. This also
+    # preserves a manual swap when a later addition triggers a grid reflow.
+    slots = (ident for ident in tree if ident in panes)
+    occupants = (ident for ident in panes if ident in known)
+    by_slot = dict(zip(slots, occupants))
+    return [panes[by_slot[ident]] for ident in rows if ident in by_slot] + [
+        pane for ident, pane in panes.items() if ident not in known
+    ]
 
 
 def arrange_grid(document, request):
@@ -64,12 +96,19 @@ def arrange_grid(document, request):
         return "ok"
 
     appended = dict.fromkeys(ident.removeprefix(prefix) for ident in request["append"])
-    ordered = [pane for pane in display if pane["id"] not in appended]
+    ordered = ordered_panes(tab, {ident: pane for ident, pane in panes.items() if ident not in appended})
     ordered.extend(panes[ident] for ident in appended if ident in panes)
     grid = grid_root(root, ordered)
-    if grid == root:
+    rows = [pane["id"] for pane in ordered]
+    tree = [pane["id"] for pane in pane_nodes(grid)]
+    order = {"rows": rows, "tree": tree} if rows != tree else None
+    if grid == root and order == tab.get(GRID_ORDER):
         return "ok"
     tab["root"] = grid
+    if order:
+        tab[GRID_ORDER] = order
+    else:
+        tab.pop(GRID_ORDER, None)
     return "changed"
 
 
