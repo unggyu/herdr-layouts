@@ -6,6 +6,7 @@
 import { div } from "gpui-kit";
 import { panes, props, run, home } from "herdr";
 import { C, unit, root, titleBar, programIcon, icon, dosPath, openMenu } from "./kit.js";
+import { withPaneDrag } from "./pane-drag-source.js";
 
 export function paneTitle(p) {
   if (!p) return "";
@@ -58,6 +59,6 @@ export default class PaneWindow {
       onDouble: () => run("pane.zoom", { pane: id }),
       onRight: menu,
     });
-    return root(u, div().size_full().flex().flex_col().bg(C.face).pb(u(1))).child(bar);
+    return root(u, div().size_full().flex().flex_col().bg(C.face).pb(u(1))).child(withPaneDrag(bar, p));
   }
 }

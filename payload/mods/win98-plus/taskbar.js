@@ -6,6 +6,8 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { spaces, panes, agents, run, shared, setShared, nextCommand, exec, layouts, home, settings, openOverlay, closeOverlay } from "herdr";
+import { PANE_DRAG, PaneDrop } from "./pane-drag.js";
+import PaneGrid from "./pane-grid.js";
 import {
   C, ASSETS, unit, root, bevel, button, etch, grip, icon, programIcon, sfx, apps, setApp, label, own,
   fitLayout, openMenu, openDialog, dither, perform,
@@ -67,6 +69,9 @@ export function userName() {
 export default class Taskbar {
   init(_p, cx) {
     this.pressedTab = null;
+    this.paneDrop = new PaneDrop();
+    this.paneDrop.clear();
+    this.grid = new PaneGrid();
     this.now = new Date();
     this.installed = [];
     this.zoom = null;
@@ -91,7 +96,7 @@ export default class Taskbar {
       for (;;) {
         const c = await nextCommand();
         try {
-          this.command(c);
+          this.command(c, cx);
         } catch (e) {
           console.log(`win98 taskbar: ${c} failed: ${e}`);
         }
@@ -124,7 +129,7 @@ export default class Taskbar {
     return spaces().find((s) => s.active);
   }
 
-  command(c) {
+  command(c, cx) {
     const s = this.space();
     const tab = s?.tabs.find((t) => t.active);
     if ((c === "move-left" || c === "move-right") && tab) {
@@ -134,6 +139,8 @@ export default class Taskbar {
       return;
     }
     switch (c) {
+      case "toggle-pane-grid":
+        return this.grid.toggle(s, cx);
       case "start":
         return this.toggleStart(this.startBounds ?? (this.screen ? { x: this.screen.x, y: this.screen.y } : null));
       case "new_tab":
@@ -323,6 +330,7 @@ export default class Taskbar {
         toggled: pressed,
         onDown: (_e, cx) => {
           cx.stop_propagation();
+          this.paneDrop.clear();
           this.pressedTab = { id: t.id, space: this.space()?.id };
         },
         pad: [0, 3],
@@ -342,11 +350,13 @@ export default class Taskbar {
           ]),
       },
     )
-      .on_mouse_up("left", (_e, cx) => {
+      .on_window_mouse_up("left", (e) => this.paneDrop.rememberGripTarget(e, t.id, p))
+      .on_mouse_up("left", (e, cx) => {
         cx.stop_propagation();
         const from = this.pressedTab;
         this.pressedTab = null;
         const space = this.space();
+        if (this.paneDrop.releaseTab(e, t.id, p, cx)) return;
         if (!from || from.space !== space?.id) return;
         if (from.id !== t.id) {
           const index = space.tabs.findIndex((tab) => tab.id === t.id);
@@ -476,6 +486,7 @@ export default class Taskbar {
     }
     this.syncGames();
     const s = this.space();
+    this.grid.observe(s, cx);
     const all = panes();
     const startOpen = Boolean(shared("win98.start"));
     const tabs = (s?.tabs ?? []).map((t) => this.tabButton(u, t, all));
@@ -511,8 +522,11 @@ export default class Taskbar {
       u,
       v_flex()
         .id("taskbar")
-        .on_mouse_up("left", () => { this.pressedTab = null; })
-        .on_mouse_down_out(() => { this.pressedTab = null; })
+        .on_mouse_up("left", () => { this.pressedTab = null; this.paneDrop.clear(); })
+        .on_mouse_down_out((e) => { this.pressedTab = null; this.paneDrop.outsidePress(e); })
+        .when(Boolean(shared(PANE_DRAG)), (el) => el.on_window_mouse_move((e) => {
+          if (e.pressed_button !== "left") this.paneDrop.clear();
+        }))
         .size_full()
         .bg(C.face)
         .on_mouse_move((e) => {
@@ -534,7 +548,9 @@ export default class Taskbar {
           .child(h_flex().flex_none().gap(u(1)).items_center().children(ql))
           .child(div().h(u(20)).child(etch(u, true)))
           .child(grip(u))
-          .child(h_flex().flex_1().min_w(0).gap(u(3)).items_center().children([...tabs, ...games]))
+          .child(h_flex().id("taskbar-tabs").flex_1().min_w(0).gap(u(3)).items_center()
+            .on_window_mouse_up("left", (e, cx) => this.paneDrop.releaseGrip(e, cx))
+            .children([...tabs, ...games]))
           .child(this.tray(u)),
       );
   }
