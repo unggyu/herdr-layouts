@@ -1,7 +1,9 @@
 // Based on kppv/herdr-mac-native. Modified in herdr-layouts to handle tab move shortcuts.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, nextCommand } from "herdr";
+import { spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand } from "herdr";
+import { PANE_DRAG, canMovePane, movePane, passedThreshold } from "./pane-drag.js";
+import PaneGrid from "./pane-grid.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -10,6 +12,15 @@ function find(node, id) {
     if (found) return found;
   }
   return null;
+}
+
+function contains(bounds, { x, y }) {
+  return bounds && x >= bounds.x && x < bounds.x + bounds.width
+    && y >= bounds.y && y < bounds.y + bounds.height;
+}
+
+function clearPaneDrag() {
+  if (shared(PANE_DRAG)) setShared(PANE_DRAG, null);
 }
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
@@ -39,15 +50,19 @@ function lighten(hex, alpha) {
 export default class Tabs extends View {
   init(_props, cx) {
     this.pressed = null;
+    this.movingPane = false;
+    this.grid = new PaneGrid();
+    if (shared(PANE_DRAG)) setShared(PANE_DRAG, null);
     this.scroll = ScrollHandle.new();
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
         if (command === "move-left") this.moveActiveTab(-1);
         if (command === "move-right") this.moveActiveTab(1);
+        if (command === "toggle-pane-grid") this.grid.toggle(spaces().find((space) => space.active), cx);
       }
     });
   }
@@ -60,6 +75,39 @@ export default class Tabs extends View {
     if (index >= 0 && next >= 0 && next < space.tabs.length) {
       run("tab.move", { id: space.tabs[index].id, index: next + 1 });
     }
+  }
+
+  submitPaneDrop(drag, tabId, target, position, cx) {
+    const space = spaces().find((s) => s.active);
+    const tab = space?.tabs.find((t) => t.id === tabId);
+    if (this.movingPane || !tab || drag.tab === tabId || !passedThreshold(drag, position)
+      || !canMovePane(panes().find((p) => p.pane === drag.pane && p.tab === drag.tab))) return;
+
+    this.movingPane = true;
+    cx.spawn(async (cx) => {
+      try {
+        await movePane(drag, space, tab, target, cx);
+      } finally {
+        this.movingPane = false;
+        cx.notify();
+      }
+    });
+  }
+
+  releaseGrip(e, cx) {
+    const drag = shared(PANE_DRAG);
+    if (!drag?.grip) return;
+    cx.timer.after(0, (cx) => {
+      const drop = this.gripDrop;
+      if (drop?.pressedAt === drag.pressedAt) this.gripDrop = null;
+      // A regular release handler clears the gesture if the native grip was
+      // cancelled (for example with Escape). Let it run before moving anything.
+      if (shared(PANE_DRAG)?.pressedAt !== drag.pressedAt) return;
+      clearPaneDrag();
+      if (drop?.pressedAt === drag.pressedAt && contains(e.bounds, e.position)) {
+        this.submitPaneDrop(drag, drop.tab, drop.target, e.position, cx);
+      }
+    });
   }
 
   // One tab per wheel notch. A touchpad or smooth-scrolling mouse sends many
@@ -113,11 +161,13 @@ export default class Tabs extends View {
     localStorage.setItem("panels", JSON.stringify(this.panels));
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     const space = spaces().find(p => p.active);
+    this.grid.observe(space, cx);
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
+    const paneDrag = shared(PANE_DRAG);
     const selected = shown[active]?.id;
     if (selected !== this.selected || active !== this.selectedIndex) {
       this.selected = selected;
@@ -158,9 +208,27 @@ export default class Tabs extends View {
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
         .border(1).border_color(c.active ? (glass ? "#ffffff38" : "#ffffff24") : "#00000000").when(c.active, el => el.bg(glass ? raisedGlass : "#2f3034").when(!glass, el => el.shadow_sm()).font_semibold()).text_color(c.active ? "#ffffff" : t.muted)
         .when(!c.active, el => el.hover(s => s.bg("#ffffff0d").text_color(t.foreground)))
-        .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = i; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
-        .on_mouse_up("left", () => {
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          clearPaneDrag();
+          this.pressed = i;
+          if (e.click_count === 2) run("tab.rename", { id: c.id });
+        })
+        .on_window_mouse_up("left", (e) => {
+          const drag = shared(PANE_DRAG);
+          if (drag?.grip && contains(e.bounds, e.position)) {
+            this.gripDrop = { pressedAt: drag.pressedAt, tab: c.id, target: lead };
+          }
+        })
+        .on_mouse_up("left", (e, cx) => {
           const from = this.pressed; this.pressed = null;
+          const drag = shared(PANE_DRAG);
+          if (drag) {
+            clearPaneDrag();
+            if (!drag.grip) this.submitPaneDrop(drag, c.id, lead, e.position, cx);
+            cx.stop_propagation();
+            return;
+          }
           if (from !== null && from !== i) run("tab.move", { id: shown[from].id, index: space.tabs.findIndex(x => x.id === c.id) + 1 });
           else run("tab.select", { id: c.id });
         })
@@ -191,10 +259,15 @@ export default class Tabs extends View {
           else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
         }).child(svg(icon).size(14)).child(label);
     };
-    return h_flex().size_full().min_w(0).pl(lightsPadding).gap(8).items_center()
-      .on_mouse_up("left", () => { this.pressed = null; })
+    return h_flex().id("mac-native-tab-bar").size_full().min_w(0).pl(lightsPadding).gap(8).items_center()
+      .on_mouse_up("left", () => { this.pressed = null; clearPaneDrag(); })
+      .on_mouse_down_out(() => { this.pressed = null; clearPaneDrag(); })
+      .when(Boolean(paneDrag), el => el.on_window_mouse_move(e => {
+        if (e.pressed_button !== "left") clearPaneDrag();
+      }))
       .child(h_flex().id("tab-scroll").flex_initial().min_w(0).h(34).p(2).gap(2).items_center().rounded(17).bg(glass ? backing : "#ffffff0a").border(1).border_color(glass ? edge : "#ffffff0d").overflow_x_scroll().track_scroll(this.scroll)
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
+        .on_window_mouse_up("left", (e, cx) => this.releaseGrip(e, cx))
         .children(shown.map(item)))
       .child(div().flex_1().min_w(0))
       .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))

@@ -7,6 +7,7 @@
     "ctrl-v": "sync-panes.paste"
   },
   "layout:mac-native-glass": {
+    "ctrl-shift-g": "mac-native-tabs.toggle-pane-grid",
     "ctrl-shift-alt-left": "mac-native-tabs.move-left",
     "ctrl-shift-alt-right": "mac-native-tabs.move-right",
     "ctrl-v": "wsl-clipboard.paste",

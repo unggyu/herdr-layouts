@@ -101,7 +101,7 @@
                 "pane": {
                   "header": {
                     "content": {
-                      "mod": "pane"
+                      "mod": "mac-native-pane-drag"
                     },
                     "reveal": "always",
                     "height": 30,

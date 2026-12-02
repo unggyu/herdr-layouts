@@ -6,6 +6,7 @@
     "mac-native-spaces",
     "mac-native-agents",
     "mac-native-tabs",
+    "mac-native-pane-drag",
     "mac-native-status",
     "mac-native-toast",
     "menu-files",
