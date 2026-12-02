@@ -3,6 +3,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, home } from "herdr";
+import { clearPaneHeaderDrag, withPaneDrag } from "./pane-drag-source.js";
 
 
 function folder(cwd) {
@@ -25,6 +26,10 @@ export default class TerminalsPane extends View {
       .text_color("#5d6168")
       .cursor_pointer()
       .hover((s) => s.bg("#ffffff0d").text_color("#d6d8db"))
+      .on_mouse_down("left", (_e, cx) => {
+        clearPaneHeaderDrag(args.pane);
+        cx.stop_propagation();
+      })
       .on_click((_e, cx) => {
         cx.stop_propagation();
         run(command, args);
@@ -41,7 +46,7 @@ export default class TerminalsPane extends View {
     // Shells often put the folder in their title already.
     const title = p.title || "shell";
     const dir = where && !title.includes(where) && !/^[~/]/.test(title) ? where : "";
-    return h_flex()
+    const header = h_flex()
       .id(`tm-head-${pane}`)
       .size_full()
       .pl(12)
@@ -59,5 +64,6 @@ export default class TerminalsPane extends View {
       .child(this.button(`th-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
       .child(this.button(`th-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
       .child(this.button(`th-x-${pane}`, "close", "pane.close", { pane }));
+    return withPaneDrag(header, p);
   }
 }

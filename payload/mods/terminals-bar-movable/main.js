@@ -2,7 +2,9 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, run, theme, home, openOverlay, window as win, nextCommand } from "herdr";
+import { spaces, panes, run, theme, home, openOverlay, window as win, nextCommand, shared } from "herdr";
+import { PANE_DRAG, PaneDrop } from "./pane-drag.js";
+import PaneGrid from "./pane-grid.js";
 
 const C = {
   tray: "#1d1f22",
@@ -94,10 +96,17 @@ function iconButton(id, icon, onClick) {
 export default class TerminalsBar extends View {
   init(_props, cx) {
     this.pressedTab = null;
+    this.paneDrop = new PaneDrop();
+    this.paneDrop.clear();
+    this.grid = new PaneGrid();
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
         const space = spaces().find((s) => s.active);
+        if (command === "toggle-pane-grid") {
+          this.grid.toggle(space, cx);
+          continue;
+        }
         const index = space?.tabs.findIndex((t) => t.active) ?? -1;
         if (index < 0) continue;
         const offset = command === "move-left" ? -1 : command === "move-right" ? 1 : 0;
@@ -110,10 +119,11 @@ export default class TerminalsBar extends View {
     });
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     const space = spaces().find((p) => p.active);
     if (!space) return div();
+    this.grid.observe(space, cx);
     const all = panes();
     const w = win() ?? {};
 
@@ -138,12 +148,15 @@ export default class TerminalsBar extends View {
         .when(!c.active, (el) => el.border_color("#00000000").hover((s) => s.bg(C.hover)))
         .on_mouse_down("left", (_e, cx) => {
           cx.stop_propagation();
+          this.paneDrop.clear();
           this.pressedTab = { id: c.id, space: space.id };
         })
-        .on_mouse_up("left", (_e, cx) => {
+        .on_window_mouse_up("left", (e) => this.paneDrop.rememberGripTarget(e, c.id, p))
+        .on_mouse_up("left", (e, cx) => {
           cx.stop_propagation();
           const from = this.pressedTab;
           this.pressedTab = null;
+          if (this.paneDrop.releaseTab(e, c.id, p, cx)) return;
           if (!from || from.space !== space.id) return;
           if (from.id !== c.id) {
             run("tab.move", { id: from.id, index: space.tabs.findIndex((t) => t.id === c.id) + 1 });
@@ -166,8 +179,12 @@ export default class TerminalsBar extends View {
     };
 
     return h_flex()
-      .on_mouse_up("left", () => { this.pressedTab = null; })
-      .on_mouse_down_out(() => { this.pressedTab = null; })
+      .id("terminals-bar")
+      .on_mouse_up("left", () => { this.pressedTab = null; this.paneDrop.clear(); })
+      .on_mouse_down_out((e) => { this.pressedTab = null; this.paneDrop.outsidePress(e); })
+      .when(Boolean(shared(PANE_DRAG)), (el) => el.on_window_mouse_move((e) => {
+        if (e.pressed_button !== "left") this.paneDrop.clear();
+      }))
       .size_full()
       .gap(8)
       .items_center()
@@ -194,6 +211,7 @@ export default class TerminalsBar extends View {
       )
       .child(
         h_flex()
+          .id("terminals-tabs")
           .flex_shrink(1)
           .min_w(0)
           .h(36)
@@ -201,6 +219,7 @@ export default class TerminalsBar extends View {
           .gap(3)
           .rounded(16)
           .bg(C.tray)
+          .on_window_mouse_up("left", (e, cx) => this.paneDrop.releaseGrip(e, cx))
           .children(space.tabs.map(tab)),
       )
       .child(div().flex_1())
