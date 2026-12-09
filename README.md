@@ -10,8 +10,13 @@ Windows x64와 WSL에서 사용하는 Herdr 커스텀 레이아웃입니다. 원
 | 기본 앱으로 파일 열기 | 터미널에서 경로 선택 → 우클릭 → **기본 앱으로 열기** |
 | 탐색기에서 파일 표시 | 경로 선택 → 우클릭 → **파일 탐색기에서 보기** 또는 `Ctrl+Shift+F12` |
 | 터미널 ID 복사 | 터미널 우클릭 → **터미널 ID 복사** |
+| 탭에 최신 Codex ID 붙여넣기 | 터미널 우클릭 → **현재 탭에 최신 Codex ID 붙여넣기** |
+| pane에 최신 Codex ID 붙여넣기 | 터미널 우클릭 → **이 pane에 최신 Codex ID 붙여넣기** |
+| 이전 Codex 세션 ID 붙여넣기 | 터미널 우클릭 → **Codex 세션 기록** → 제목과 UUID로 항목 선택 |
 | Windows 클립보드의 텍스트·이미지 붙여넣기 | `Ctrl+V` 또는 `Ctrl+Shift+V` |
 | 여러 pane에 동기 입력 | `Ctrl+Shift+Y` |
+
+Herdr가 WSL의 Codex 세션을 확인하면 pane별로 제목과 UUID를 기록합니다. 탭 전체에 붙여넣을 때는 각 pane에 해당 pane의 최신 UUID가 들어갑니다. 붙여넣기는 Enter를 입력하지 않습니다. 기록은 Windows의 Herdr 앱 데이터에 저장되어 WSL, Herdr, PC 재시작 후에도 복원된 pane에서 사용할 수 있습니다. 첫 수집과 이후 변경 반영에는 시간이 걸릴 수 있습니다.
 
 WSL 작업 경로는 파일을 열 때 확인합니다. 파일 열기는 선택한 텍스트를 사용합니다. 지원하는 형식에는 Windows 경로, `/mnt/c/...`, `/home/...`, 그리고 WSL Codex pane의 상대 경로가 포함됩니다.
 
