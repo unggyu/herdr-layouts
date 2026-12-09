@@ -1,4 +1,4 @@
-"""Arrange one Herdr tab in equal-width columns, filling any short last row."""
+"""Arrange each row of a Herdr tab at full width."""
 
 import importlib.util
 import json
@@ -30,26 +30,14 @@ def grid_root(root, panes):
     if len(cells) <= columns:
         return {**root, "type": "row", "children": cells}
 
-    def grid_node(name, axis, children, weight=1):
-        ident = uuid5(NAMESPACE_URL, f"herdr-pane-grid/{root['id']}/{name}").hex
-        return {"id": f"grid-{ident}", "type": axis, "children": children, "size": {"weight": weight}}
-
-    full_rows, remainder = divmod(len(cells), columns)
-    regular_rows = full_rows - 1 if remainder else full_rows
-    rows = [
-        grid_node(f"row-{row}", "row", cells[row * columns:(row + 1) * columns])
-        for row in range(regular_rows)
-    ]
-    if remainder:
-        # Combine the last two rows in one band. Only columns with an
-        # extra pane split vertically, and the others fill the band's height.
-        upper = cells[regular_rows * columns:full_rows * columns]
-        lower = cells[full_rows * columns:]
-        for index, pane in enumerate(lower):
-            upper[index] = grid_node(f"last-column-{index}", "column", [upper[index], pane])
-        if not rows:
-            return {**root, "type": "row", "children": upper}
-        rows.append(grid_node("last-two-rows", "row", upper, weight=2))
+    rows = []
+    for row, start in enumerate(range(0, len(cells), columns)):
+        children = cells[start:start + columns]
+        if len(children) == 1:
+            rows.append(children[0])
+            continue
+        ident = uuid5(NAMESPACE_URL, f"herdr-pane-grid/{root['id']}/row-{row}").hex
+        rows.append({"id": f"grid-{ident}", "type": "row", "children": children, "size": {"weight": 1}})
     return {**root, "type": "column", "children": rows}
 
 
