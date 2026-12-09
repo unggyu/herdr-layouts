@@ -58,22 +58,22 @@ def grid_slots(node, width, height, x=0, y=0):
 
 class PaneGridTests(unittest.TestCase):
     def test_four_column_and_eight_column_breakpoints(self):
-        for count, columns, rows, extended in [
-            (4, 4, 1, []),
-            (5, 4, 2, [2, 3, 4]),
-            (7, 4, 2, [4]),
-            (8, 8, 1, []),
-            (9, 8, 2, list(range(2, 9))),
-            (16, 8, 2, []),
-            (17, 8, 3, list(range(10, 17))),
+        for count, columns, rows in [
+            (4, 4, 1), (5, 4, 2), (7, 4, 2), (8, 8, 1),
+            (9, 8, 2), (16, 8, 2), (17, 8, 3),
         ]:
             with self.subTest(count=count):
                 panes = [pane(index) for index in range(1, count + 1)]
                 root = grid.grid_root(split("tab", "row", []), panes)
-                self.assertEqual(grid_slots(root, columns, rows), {
-                    f"p{index}": ((index - 1) % columns, (index - 1) // columns, 1, 2 if index in extended else 1)
-                    for index in range(1, count + 1)
-                })
+                slots = grid_slots(root, columns, rows)
+                for index in range(count):
+                    row, col = divmod(index, columns)
+                    width = columns / min(columns, count - row * columns)
+                    x, y, cell_width, cell_height = slots[f"p{index + 1}"]
+                    self.assertAlmostEqual(x, col * width)
+                    self.assertEqual(y, row)
+                    self.assertAlmostEqual(cell_width, width)
+                    self.assertEqual(cell_height, 1)
 
     def test_existing_uneven_splits_become_one_equal_row(self):
         tab = tab_with_children([pane(1), split("split", "row", [pane(2), pane(3)])])
@@ -89,16 +89,15 @@ class PaneGridTests(unittest.TestCase):
         self.assertEqual(arrange(tab, ids, ["p9"]), "changed")
         slots = grid_slots(tab["root"], 8, 2)
         self.assertEqual(slots["p1"], (0, 0, 1, 1))
-        self.assertEqual(slots["p9"], (0, 1, 1, 1))
-        self.assertEqual(slots["p2"], (1, 0, 1, 2))
+        self.assertEqual(slots["p9"], (0, 1, 8, 1))
+        self.assertEqual(slots["p2"], (1, 0, 1, 1))
         self.assertEqual(arrange(tab, ids), "ok")
 
     def test_removing_a_pane_fills_the_preceding_row(self):
         tab = tab_with_children(list(map(pane, range(1, 10))))
         arrange(tab, [f"p{i}" for i in range(1, 10)])
-        first_column = tab["root"]["children"][0]
-        # Herdr collapses a column with one pane left.
-        tab["root"]["children"][0] = first_column["children"][1]
+        first_row = tab["root"]["children"][0]
+        first_row["children"].pop(0)
         ids = [f"p{i}" for i in range(2, 10)]
         self.assertEqual(arrange(tab, ids), "changed")
         self.assertEqual(tab["root"]["type"], "row")
@@ -109,24 +108,26 @@ class PaneGridTests(unittest.TestCase):
         tab = tab_with_children(list(map(pane, range(1, 6))))
         ids = [f"p{i}" for i in range(1, 7)]
         arrange(tab, ids[:-1])
-        tab["root"]["children"][0]["children"].insert(1, pane(6))
+        lower = tab["root"]["children"][1]
+        tab["root"]["children"][1] = split("lower", "row", [lower, pane(6)])
         self.assertEqual(arrange(tab, ids, ["p6"]), "changed")
         slots = grid_slots(tab["root"], 4, 2)
-        self.assertEqual(slots["p5"], (0, 1, 1, 1))
-        self.assertEqual(slots["p6"], (1, 1, 1, 1))
-        self.assertEqual(slots["p4"], (3, 0, 1, 2))
+        self.assertEqual(slots["p5"], (0, 1, 2, 1))
+        self.assertEqual(slots["p6"], (2, 1, 2, 1))
+        self.assertEqual(slots["p4"], (3, 0, 1, 1))
 
     def test_manual_swap_is_preserved_on_the_next_reflow(self):
         tab = tab_with_children(list(map(pane, range(1, 6))))
         ids = [f"p{i}" for i in range(1, 7)]
         arrange(tab, ids[:-1])
-        tab["root"]["children"][0]["children"].reverse()
-        tab["root"]["children"].append(pane(6))
+        upper, lower = tab["root"]["children"]
+        upper["children"][0], lower = lower, upper["children"][0]
+        tab["root"]["children"][1] = split("lower", "row", [lower, pane(6)])
         self.assertEqual(arrange(tab, ids, ["p6"]), "changed")
         slots = grid_slots(tab["root"], 4, 2)
         self.assertEqual(slots["p5"], (0, 0, 1, 1))
-        self.assertEqual(slots["p1"], (0, 1, 1, 1))
-        self.assertEqual(slots["p6"], (1, 1, 1, 1))
+        self.assertEqual(slots["p1"], (0, 1, 2, 1))
+        self.assertEqual(slots["p6"], (2, 1, 2, 1))
 
     def test_upgrades_a_grid_with_empty_placeholders(self):
         tab = tab_with_children([
@@ -135,8 +136,17 @@ class PaneGridTests(unittest.TestCase):
         ])
         self.assertEqual(arrange(tab, [f"p{i}" for i in range(1, 6)]), "changed")
         slots = grid_slots(tab["root"], 4, 2)
-        self.assertEqual(slots["p5"], (0, 1, 1, 1))
-        self.assertEqual(slots["p2"], (1, 0, 1, 2))
+        self.assertEqual(slots["p5"], (0, 1, 4, 1))
+        self.assertEqual(slots["p2"], (1, 0, 1, 1))
+
+    def test_old_tall_columns_reflow_in_original_row_order(self):
+        tab = tab_with_children([split("left", "column", [pane(1), pane(5)]),
+                                 pane(2), pane(3), pane(4)])
+        ids = [f"p{i}" for i in range(1, 6)]
+        tab[grid.GRID_ORDER] = {"rows": ids, "tree": ["p1", "p5", "p2", "p3", "p4"]}
+        self.assertEqual(arrange(tab, ids), "changed")
+        self.assertEqual([p["id"] for p in grid.pane_nodes(tab["root"])], ids)
+        self.assertNotIn(grid.GRID_ORDER, tab)
 
     def test_waits_for_the_core_to_save_pane_membership(self):
         tab = tab_with_children([pane(1), pane(2)])
