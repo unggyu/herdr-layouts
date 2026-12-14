@@ -301,6 +301,15 @@ def empty_shell(terminal, term):
     if os.name == "nt":
         shell = foreground == "wsl.exe"
     else:
+        if not foreground and term.get("pid"):
+            # A shell with no foreground child may not have a foreground record.
+            proc = Path(f"/proc/{term['pid']}")
+            try:
+                fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+                if fields[2] == fields[5]:
+                    foreground = (proc / "comm").read_text().strip()
+            except (OSError, IndexError):
+                return False
         shell = foreground in {"bash", "sh", "zsh", "fish", "dash", "ksh", "nu"}
     if not shell:
         return False
