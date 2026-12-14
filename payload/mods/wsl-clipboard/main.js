@@ -54,31 +54,42 @@ export default class WslClipboard extends View {
         const reveal = command === "reveal" || command.startsWith("reveal:");
         const open = command === "open" || command.startsWith("open:");
         const fileAction = reveal || open;
-        if ((!fileAction && command !== "paste") || this.busy) continue;
+        if (!fileAction && command !== "paste") continue;
         const target = command.startsWith("reveal:") ? command.slice(7) : command.startsWith("open:") ? command.slice(5) : focusedTerminal();
         if (!target) continue;
+        // Paste Windows clipboard text through the native terminal command.
+        // The WSL bridge is only needed for image data.
+        if (!fileAction && settings()?.wsl && cx.read_from_clipboard()) {
+          run("terminal.paste");
+          continue;
+        }
+        if (this.busy) continue;
         this.busy = true;
-        try {
-          if (fileAction) {
-            run("pane.focus", { terminal: target });
-            run("terminal.copy");
-          }
-          const script = fileAction ? "open_path.py" : "paste.py";
-          const actionArgs = open ? ["--action", "open"] : [];
-          const r = settings()?.wsl && !fileAction
-            ? await exec("/usr/bin/python3", ["-I", `${this.guestHome()}/mods/wsl-clipboard/guest_paste.py`, target], {timeout: 20000})
-            : await exec("__HERDR_PYTHON__", ["-I", `${appHome()}/mods/wsl-clipboard/${script}`, target, ...actionArgs], {timeout: 30000});
-          let result;
-          try { result = JSON.parse(r.stdout); } catch { throw new Error(r.stderr || r.stdout || "Clipboard bridge failed"); }
-          if (r.code !== 0 || result.error) throw new Error(result.error || r.stderr);
-          if (result.kind === "text" && focusedTerminal() === target) run("terminal.paste");
-        } catch (error) {
-          notify({title:fileAction ? "파일 열기" : "Image paste failed", body:String(error?.message ?? error), level:"error"});
-        } finally { this.busy = false; }
-        cx.notify();
+        cx.spawn(() => this.bridgeClipboard(fileAction, open, target));
       }
     });
   }
+
+  async bridgeClipboard(fileAction, open, target) {
+    try {
+      if (fileAction) {
+        run("pane.focus", { terminal: target });
+        run("terminal.copy");
+      }
+      const script = fileAction ? "open_path.py" : "paste.py";
+      const actionArgs = open ? ["--action", "open"] : [];
+      const r = settings()?.wsl && !fileAction
+        ? await exec("/usr/bin/python3", ["-I", `${this.guestHome()}/mods/wsl-clipboard/guest_paste.py`, target], {timeout: 20000})
+        : await exec("__HERDR_PYTHON__", ["-I", `${appHome()}/mods/wsl-clipboard/${script}`, target, ...actionArgs], {timeout: 30000});
+      let result;
+      try { result = JSON.parse(r.stdout); } catch { throw new Error(r.stderr || r.stdout || "Clipboard bridge failed"); }
+      if (r.code !== 0 || result.error) throw new Error(result.error || r.stderr);
+      if (result.kind === "text" && focusedTerminal() === target) run("terminal.paste");
+    } catch (error) {
+      notify({title:fileAction ? "파일 열기" : "Image paste failed", body:String(error?.message ?? error), level:"error"});
+    } finally { this.busy = false; }
+  }
+
   guestHome() {
     return appHome().replaceAll("\\", "/").replace(/^([a-z]):/i, (_, drive) => "/mnt/" + drive.toLowerCase());
   }
