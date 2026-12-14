@@ -17,7 +17,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import * as fs from "fs/promises";
-import { exec, appHome, writeTextFile, run, panes, focused, spaces, keys, commands, shared, theme, props, closeOverlay, notify, nextCommand, window } from "herdr";
+import { exec, appHome, writeTextFile, run, panes, focused, spaces, keys, commands, shared, theme, props, closeOverlay, notify, nextCommand, window, settings } from "herdr";
 
 const LABEL = {
   sync: (n, tab) => `Sync ${n} · ${tab}`,
@@ -53,6 +53,7 @@ const ALT_LAYOUTS = ["com.apple.keylayout.US", "com.apple.keylayout.USInternatio
 // Ways to start Python 3, in the order tried. On Windows `py -3` goes
 // first: `python3` there may be the Store's stand-in, which opens the Store.
 function pythons() {
+  if (settings()?.wsl) return [["/usr/bin/python3"]];
   return window().platform === "windows" ? [["__HERDR_PYTHON__"]] : [["python3"], ["python"]];
 }
 
@@ -436,7 +437,8 @@ export default class SyncPanes extends View {
     const file = `${this.inbox}/${this.sends = (this.sends ?? 0) + 1}.json`;
     await writeTextFile(file, JSON.stringify({ terminals, input }), null);
     const [cmd, ...pre] = this.python;
-    const r = await exec(cmd, [...pre, "-I", `${appHome()}/mods/sync-panes/send.py`, file]);
+    const home = settings()?.wsl ? appHome().replaceAll("\\", "/").replace(/^([a-z]):/i, (_, drive) => "/mnt/" + drive.toLowerCase()) : appHome();
+    const r = await exec(cmd, [...pre, "-I", `${home}/mods/sync-panes/send.py`, file]);
     let report = null;
     try { report = JSON.parse(r.stdout); } catch {}
     if (r.code !== 0 || !report) return this.fail(terminals, (r.stderr || r.stdout).trim().split("\n").pop() || `send.py exited ${r.code}`);
