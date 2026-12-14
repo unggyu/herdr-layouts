@@ -1,4 +1,4 @@
-import { appHome, exec, machines, notify, panes, run } from "herdr";
+import { appHome, exec, settings, machines, notify, panes, run } from "herdr";
 
 const STORAGE_KEY = "pane-grid-tabs";
 const EDIT_DELAY = 150;
@@ -79,8 +79,9 @@ export default class PaneGrid {
     state.running = true;
     let delay = EDIT_DELAY;
     try {
-      const result = await exec("__HERDR_PYTHON__", [
-        "-I", `${appHome()}/mods/wsl-clipboard/pane_grid.py`, JSON.stringify(pending),
+      const home = settings()?.wsl ? appHome().replaceAll("\\", "/").replace(/^([a-z]):/i, (_, drive) => "/mnt/" + drive.toLowerCase()) : appHome();
+      const result = await exec(settings()?.wsl ? "/usr/bin/python3" : "__HERDR_PYTHON__", [
+        "-I", `${home}/mods/wsl-clipboard/pane_grid.py`, JSON.stringify(pending),
       ], { timeout: 12000 });
       if (this.tabs.get(pending.tab) !== state || state.pending !== pending) return;
       if (result.code !== 0) throw new Error(result.stderr.trim() || "레이아웃을 저장할 수 없습니다.");
