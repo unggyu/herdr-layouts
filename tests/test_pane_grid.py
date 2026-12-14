@@ -59,7 +59,7 @@ def grid_slots(node, width, height, x=0, y=0):
 class PaneGridTests(unittest.TestCase):
     def test_four_column_and_eight_column_breakpoints(self):
         for count, columns, rows in [
-            (4, 4, 1), (5, 4, 2), (7, 4, 2), (8, 8, 1),
+            (4, 4, 1), (5, 4, 2), (7, 4, 2), (8, 4, 2),
             (9, 8, 2), (16, 8, 2), (17, 8, 3),
         ]:
             with self.subTest(count=count):
@@ -100,8 +100,11 @@ class PaneGridTests(unittest.TestCase):
         first_row["children"].pop(0)
         ids = [f"p{i}" for i in range(2, 10)]
         self.assertEqual(arrange(tab, ids), "changed")
-        self.assertEqual(tab["root"]["type"], "row")
-        self.assertEqual([cell["id"] for cell in tab["root"]["children"]], ids)
+        self.assertEqual(tab["root"]["type"], "column")
+        self.assertEqual(
+            [[cell["id"] for cell in row["children"]] for row in tab["root"]["children"]],
+            [ids[:4], ids[4:]],
+        )
         self.assertNotIn(grid.GRID_ORDER, tab)
 
     def test_next_split_keeps_the_previous_bottom_pane_in_place(self):

@@ -6,18 +6,20 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import shutil
 import subprocess
 import sys
 import time
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-from collect_codex import UUID
+from collect_codex import UUID, find_titles, processes, resolve
 
 DATA = ROOT / "data"
 DB = DATA / "codex-sessions.sqlite"
-HC = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/herdr-core/hc.exe"
-WSL = Path(os.environ.get("SystemRoot", "__WINDOWS_ROOT__")) / "System32/wsl.exe"
+HC = (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/herdr-core/hc.exe"
+      if os.name == "nt" else (shutil.which("herdr-core") or shutil.which("hc") or "hc"))
+WSL = Path(os.environ.get("SystemRoot", "C:/WINDOWS")) / "System32/wsl.exe"
 FLAGS = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 TERMINAL = re.compile(r"t[0-9a-z]+")
 
@@ -98,37 +100,50 @@ def get_terminal(address):
     return json.loads(output(HC, "get", address, "--json"))
 
 
+def runs_wsl(term):
+    return (term.get("foreground") or {}).get("name", "").lower() == "wsl.exe"
+
+
 def inspect_terminal(address):
     try:
         term = get_terminal(address)
-        if not term.get("pid") or not term.get("created_ms") or not term.get("labels", {}).get("herdr.tab"):
-            return None
-        info = {"address": address, "pid": term["pid"], "created": term["created_ms"]}
-        if (term.get("foreground") or {}).get("name", "").lower() == "wsl.exe":
-            info.update(title=term.get("title", ""),
-                        screen_text=output(HC, "read", address, "--lines", "0").decode("utf-8", errors="replace"))
-        return info
     except (ValueError, OSError, subprocess.SubprocessError):
         return None
+    if (term.get("state") != "live" or not term.get("pid") or not term.get("created_ms")
+            or not term.get("labels", {}).get("herdr.tab")):
+        return None
+    info = {"address": address, "pid": term["pid"], "created": term["created_ms"]}
+    if runs_wsl(term):
+        info.update(title=term.get("title", ""), screen_text="")
+        try:
+            info["screen_text"] = output(HC, "read", address, "--lines", "0").decode("utf-8", errors="replace")
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return info
 
 
-def collect(panes):
+def collect(panes, *, targets=None):
     # One scan per app home, including during a live layout reload.
+    if os.name != "nt":
+        return scan_guest(panes, targets)
     import msvcrt
 
     DATA.mkdir(parents=True, exist_ok=True)
     with (DATA / "scan.lock").open("a+b") as lock:
         lock.seek(0)
         try:
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            # An interactive request can wait for the periodic scan already in progress.
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK if targets is not None else msvcrt.LK_NBLCK, 1)
         except OSError:
             return 0
-        return scan(panes)
+        return scan(panes, targets=targets)
 
 
-def scan(panes):
-    live = json.loads(output(HC, "ls", "--json"))["terminals"]
-    addresses = [t["address"] for t in live if t.get("state") == "live" and TERMINAL.fullmatch(t["address"])]
+def scan(panes, *, targets=None):
+    if targets is None:
+        live = json.loads(output(HC, "ls", "--json"))["terminals"]
+        targets = [t["address"] for t in live if t.get("state") == "live"]
+    addresses = [address for address in targets if TERMINAL.fullmatch(address)]
     with ThreadPoolExecutor(max_workers=6) as pool:
         terminals = {t["address"]: t for t in pool.map(inspect_terminal, addresses) if t}
     for address, pane in panes.items():
@@ -144,8 +159,10 @@ def scan(panes):
     drive, tail = os.path.splitdrive(str(ROOT / "collect_codex.py"))
     script = "/mnt/" + drive[0].lower() + tail.replace("\\", "/")
     cache_path = DATA / "process-cache.json"
-    cache = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.is_file() else {}
-    updated = {}
+    try:
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        cache = {}
     count = 0
     for distro in filter(None, map(str.strip, distros)):
         if distro.startswith("docker-"):
@@ -155,9 +172,10 @@ def scan(panes):
         try:
             result = json.loads(output(WSL, "-d", distro, "--exec", "/usr/bin/python3", script,
                                        timeout=90, data=json.dumps(request).encode("utf-8")))
-        except (ValueError, OSError, subprocess.SubprocessError):
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            print(f"Codex inventory failed in {distro}: {error}", file=sys.stderr)
             continue
-        updated[distro] = {key: result[key] for key in ("boot_id", "process_cache")}
+        cache[distro] = {key: result[key] for key in ("boot_id", "process_cache")}
         if result.get("titles"):
             save_titles(DB, result["titles"])
         for row in result["records"]:
@@ -166,39 +184,174 @@ def scan(panes):
                 record(DB, address, terminals[address]["created"], row["session_id"], row.get("title"))
                 count += 1
     temporary = cache_path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(updated), encoding="utf-8")
+    temporary.write_text(json.dumps(cache), encoding="utf-8")
     temporary.replace(cache_path)
     return count
 
 
-def paste(targets, tab):
+def descendant(pid, root):
+    while pid > 1:
+        if pid == root:
+            return True
+        try:
+            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            pid = int(fields[1])
+        except (OSError, ValueError, IndexError):
+            return False
+    return False
+
+
+def guest_shell_thread(terminal):
+    try:
+        env = dict(item.split("=", 1) for item in
+                   Path(f"/proc/{terminal['pid']}/environ").read_text().split("\0") if "=" in item)
+    except (OSError, ValueError):
+        return None
+    session = env.get("HERDR_MIGRATED_THREAD", "")
+    return session if UUID.fullmatch(session) else None
+
+
+def scan_guest(panes, targets):
+    import fcntl
+
+    DATA.mkdir(parents=True, exist_ok=True)
+    with (DATA / "scan.lock").open("a+b") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if targets is not None else fcntl.LOCK_NB))
+        except BlockingIOError:
+            return 0
+        addresses = targets if targets is not None else list(panes)
+        codex = processes()
+        recorded = 0
+        for address in addresses:
+            try:
+                term = get_terminal(address)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue
+            if term.get("state") != "live" or not term.get("pid"):
+                continue
+            created = term["created_ms"]
+            if pane := panes.get(address):
+                bind_pane(DB, pane, address, created)
+            candidates = [proc for proc in codex
+                          if proc["env"].get("HC_TERMINAL_ID") == address
+                          and proc["env"].get("HC_SESSION", "default") == os.environ.get("HC_SESSION", "default")
+                          and descendant(proc["pid"], term["pid"])]
+            for proc in candidates:
+                if not any(UUID.fullmatch(arg) for arg in proc["argv"][1:]):
+                    try:
+                        term["screen_text"] = output(HC, "read", address, "--lines", "0", timeout=3).decode("utf-8", "replace")
+                    except (OSError, subprocess.SubprocessError):
+                        term["screen_text"] = ""
+                resolved, _ = resolve(proc, term)
+                if resolved:
+                    record(DB, address, created, resolved["id"], resolved["name"] or resolved["title"])
+                    recorded += 1
+                    break
+            else:
+                if session := guest_shell_thread(term):
+                    if not any(row["id"] == session for row in history(DB, panes.get(address), address, created)):
+                        titles = find_titles([str(Path.home() / ".codex")], {session})
+                        if session in titles:
+                            record(DB, address, created, session, titles[session])
+                            recorded += 1
+        return recorded
+
+
+def list_sessions(address, pane):
+    term = get_terminal(address)
+    created = term["created_ms"]
+    if pane:
+        bind_pane(DB, pane, address, created)
+    rows = history(DB, pane, address, created)
+    if not rows and term["state"] == "live" and (os.name != "nt" or runs_wsl(term)):
+        collect({address: pane} if pane else {}, targets=[address])
+        if get_terminal(address)["created_ms"] != created:
+            raise ValueError("터미널이 변경됐습니다. 메뉴를 다시 여세요.")
+        rows = history(DB, pane, address, created)
+    return {"sessions": rows, "created": str(created)}
+
+
+def tab_sessions(targets):
+    def inspect(target):
+        address, pane = target["terminal"], target["pane"]
+        try:
+            term = get_terminal(address)
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return None
+        created = term["created_ms"]
+        bind_pane(DB, pane, address, created)
+        return {"terminal": address, "pane": pane, "created": str(created),
+                "sessions": history(DB, pane, address, created),
+                "scan": term["state"] == "live" and (os.name != "nt" or runs_wsl(term))}
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        rows = [row for row in pool.map(inspect, targets) if row]
+    missing = {row["terminal"]: row["pane"] for row in rows if not row["sessions"] and row["scan"]}
+    if missing:
+        collect(missing, targets=list(missing))
+        for row in rows:
+            if row["terminal"] in missing:
+                row["sessions"] = history(DB, row["pane"], row["terminal"], int(row["created"]))
+    return {"panes": rows}
+
+
+def empty_shell(terminal, term):
+    foreground = (term.get("foreground") or {}).get("name", "").lower()
+    if os.name == "nt":
+        shell = foreground == "wsl.exe"
+    else:
+        shell = foreground in {"bash", "sh", "zsh", "fish", "dash", "ksh", "nu"}
+    if not shell:
+        return False
+    screen = output(HC, "read", terminal, "--lines", "0", timeout=4).decode("utf-8", "replace")
+    lines = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", screen).splitlines()
+    prompt = next((line.strip() for line in reversed(lines) if line.strip()), "")
+    # Never enter a command into a running tool or a shell with a visible draft.
+    return bool(re.fullmatch(r"(?:[\w.-]+@[\w.-]+:[^$#]*[#$]|(?:bash|sh)-[\d.]+[#$]|[❯%])", prompt))
+
+
+def paste(targets, *, resume=False):
     sys.path.insert(0, str(ROOT.parent / "wsl-clipboard"))
     from terminal_input import Conn, type_into
 
     ready = {}
-    skipped = 0
+    missing = {}
     errors = {}
-    for target in targets:
+    def prepare(target, *, retry=True):
         address, pane = target["terminal"], target["pane"]
         if address in ready:
-            continue
+            return
         try:
             term = get_terminal(address)
             created = term["created_ms"]
-            if term["state"] != "live" or (tab and term.get("labels", {}).get("herdr.tab") != tab):
-                raise ValueError("터미널이 현재 탭에서 입력 가능한 상태가 아닙니다.")
+            if term["state"] != "live":
+                raise ValueError("터미널이 입력 가능한 상태가 아닙니다.")
             if "created" in target and target["created"] != str(created):
                 raise ValueError("터미널이 변경됐습니다. 메뉴를 다시 여세요.")
             rows = history(DB, pane, address, created)
             if not rows:
-                skipped += 1
-                continue
+                if retry and "id" not in target and (os.name != "nt" or runs_wsl(term)):
+                    missing[address] = {**target, "created": str(created)}
+                return
             session_id = target.get("id", rows[0]["id"])
             if not UUID.fullmatch(session_id) or all(row["id"] != session_id for row in rows):
                 raise ValueError("해당 세션 기록을 찾을 수 없습니다.")
-            ready[address] = session_id
+            ready[address] = (created, session_id)
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
             errors[address] = str(error)
+
+    for target in targets:
+        prepare(target)
+    if missing:
+        try:
+            collect({address: target["pane"] for address, target in missing.items() if target["pane"]},
+                    targets=list(missing))
+            for target in missing.values():
+                prepare(target, retry=False)
+        except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
+            errors.update(dict.fromkeys(missing, str(error)))
+    skipped = len({target["terminal"] for target in targets} - ready.keys() - errors.keys())
 
     if not ready:
         return {"pasted": 0, "skipped": skipped, "errors": errors}
@@ -206,19 +359,31 @@ def paste(targets, tab):
     connection = Conn()
     try:
         def send(item):
-            address, session_id = item
+            address, (created, session_id) = item
             try:
-                type_into(connection, address, [{"text": session_id}], time.time() + 25)
-                return address, None
-            except (OSError, ValueError, RuntimeError) as error:
-                return address, str(error)
+                if resume or missing:
+                    current = get_terminal(address)
+                    if current["created_ms"] != created or current["state"] != "live":
+                        raise ValueError("터미널이 변경됐습니다. 메뉴를 다시 여세요.")
+                if resume:
+                    if not empty_shell(address, current):
+                        return address, None, False
+                    text = f"\x1b[200~codex --yolo resume {session_id}\x1b[201~"
+                    items = [{"text": text}, {"key": "enter", "mods": 0}]
+                else:
+                    items = [{"text": session_id}]
+                type_into(connection, address, items, time.time() + 25)
+                return address, None, True
+            except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+                return address, str(error), False
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=3 if resume else 8) as pool:
             results = list(pool.map(send, ready.items()))
     finally:
         connection.p.stdin.close()
-    errors.update((address, error) for address, error in results if error is not None)
-    return {"pasted": sum(error is None for _, error in results), "skipped": skipped, "errors": errors}
+    errors.update((address, error) for address, error, _ in results if error is not None)
+    skipped += sum(error is None and not sent for _, error, sent in results)
+    return {"pasted": sum(sent for _, _, sent in results), "skipped": skipped, "errors": errors}
 
 
 def main():
@@ -226,14 +391,12 @@ def main():
     if action == "scan":
         return {"recorded": collect(json.loads(args[0]))}
     if action == "list":
-        address, pane = args
-        created = get_terminal(address)["created_ms"]
-        if pane:
-            bind_pane(DB, pane, address, created)
-        return {"sessions": history(DB, pane, address, created), "created": str(created)}
+        return list_sessions(*args)
+    if action == "list-tab":
+        return tab_sessions(json.loads(args[0]))
     if action == "paste":
         request = json.loads(args[0])
-        return paste(request["targets"], request.get("tab"))
+        return paste(request["targets"], resume=request.get("resume") is True)
     raise ValueError("Invalid Codex session action")
 
 
