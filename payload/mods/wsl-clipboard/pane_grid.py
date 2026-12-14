@@ -26,7 +26,7 @@ def pane_nodes(node):
 
 def grid_root(root, panes):
     cells = [{**pane, "size": {"weight": 1}} for pane in panes]
-    columns = 4 if len(cells) < MAX_COLUMNS else MAX_COLUMNS
+    columns = 4 if len(cells) <= MAX_COLUMNS else MAX_COLUMNS
     if len(cells) <= columns:
         return {**root, "type": "row", "children": cells}
 
