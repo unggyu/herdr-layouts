@@ -23,14 +23,14 @@ async function checkout(folder, on) {
 
 function tabTargets(tab) {
   return panes().filter(pane => pane.tab === tab && /^t[0-9a-z]+$/.test(pane.terminal ?? ""))
-    .map(({pane, terminal}) => ({pane, terminal}));
+    .map(({pane, terminal, name, title}) => ({pane, terminal, label: name || title}));
 }
 
-function codexItems(tab) {
+function codexItems(tab, paneTarget) {
   return [
     ["모든 스페이스의 모든 탭 복원", "codex.resume-batch", {scope: "all"}],
     ["현재 탭 복원", "codex.resume-batch", {tab}],
-    ["Codex 세션 ID", "codex.sessions", {tab}],
+    ["Codex 세션 ID", "codex.sessions", paneTarget ?? {tab}],
   ];
 }
 
@@ -47,7 +47,8 @@ function items(p, git) {
       const toProgram = term?.labels?.["herdr.right-click"] === "program";
       const codex = tg.terminal && /^t[0-9a-z]+$/.test(tg.terminal) && window()?.platform === "windows";
       return [
-        ...(codex ? codexItems(panes().find(pane => pane.pane === tg.pane)?.tab) : []),
+        ...(codex ? codexItems(panes().find(pane => pane.pane === tg.pane)?.tab,
+          {pane: tg.pane, terminal: tg.terminal}) : []),
         ...(tg.terminal ? [[`터미널 ID 복사: ${tg.terminal}`, "terminal.copy_id", { terminal: tg.terminal }]] : []),
         ["기본 앱으로 열기", "file.open", { terminal: tg.terminal }],
         ["파일 탐색기에서 보기", "file.reveal", { terminal: tg.terminal }],
@@ -116,20 +117,21 @@ export default class Menu extends View {
     this.handle = cx.focus_handle();
     this.handle.focus();
     const p = props();
-    if (p?.tab === "codex-sessions" && p.target?.tab && !checking()) {
+    const target = p?.target;
+    if (p?.tab === "codex-sessions" && target?.terminal && !checking()) {
       cx.spawn(async (cx) => {
         try {
           const home = settings()?.wsl ? appHome().replaceAll("\\", "/").replace(/^([a-z]):/i, (_, drive) => "/mnt/" + drive.toLowerCase()) : appHome();
           const result = await exec(settings()?.wsl ? "/usr/bin/python3" : "__HERDR_PYTHON__", [
-            "-I", `${home}/mods/menu-files/codex_sessions.py`, "list-tab",
-            JSON.stringify(tabTargets(p.target.tab)),
+            "-I", `${home}/mods/menu-files/codex_sessions.py`, "list",
+            target.terminal, target.pane,
           ], {timeout: 120000});
           const data = JSON.parse(result.stdout);
           if (result.code !== 0 || data.error) throw new Error(data.error || result.stderr);
-          this.sessions = data.panes.flatMap(row => row.sessions.map(({id, title}) => [
-            `${row.terminal} · ${title || "제목을 확인할 수 없음"}`, "codex.paste",
-            {terminal: row.terminal, pane: row.pane, created: row.created, id},
-          ]));
+          this.sessions = data.sessions.map(({id, title}) => [
+            `${target.terminal} · ${title || "제목을 확인할 수 없음"}`, "codex.paste",
+            {...target, created: data.created, id},
+          ]);
           this.sessionMessage = "기록된 Codex 세션 ID가 없습니다.";
         } catch {
           this.sessionMessage = "Codex 세션 ID를 불러오지 못했습니다.";
@@ -149,10 +151,19 @@ export default class Menu extends View {
   rows() {
     const context = props();
     if (context?.tab !== "codex-sessions") return items(context, this.git);
-    const {tab} = context.target;
+    const {tab, terminal} = context.target;
+    if (terminal) {
+      if (!this.sessions.length) return [];
+      return [
+        ["이 페인에 최신 세션 ID 붙여넣기", "codex.paste", this.sessions[0][2]],
+        ...this.sessions,
+      ];
+    }
     return [
       ["현재 탭에 최신 세션 ID만 붙여넣기", "codex.paste-tab", {tab}],
-      ...this.sessions,
+      ...tabTargets(tab).map(({pane, terminal, label}) => [
+        label ? `${terminal} · ${label}` : terminal, "codex.sessions", {pane, terminal},
+      ]),
     ];
   }
 
@@ -226,7 +237,7 @@ export default class Menu extends View {
             .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),
         ),
       )
-      .when(isHistory && this.sessions.length === 0,
+      .when(isHistory && Boolean(props()?.target?.terminal) && this.sessions.length === 0,
         el => el.child(div().p(8).text_color(t.muted).child(this.sessionMessage)));
   }
 }
