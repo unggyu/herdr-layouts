@@ -11,7 +11,7 @@ import sys
 UUID = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 
 
-def processes():
+def processes(*, include_protected=False):
     result = []
     for path in Path("/proc").iterdir():
         if not path.name.isdigit():
@@ -22,13 +22,22 @@ def processes():
                 continue
             if any(s in argv[1:3] for s in ("app-server", "exec", "review", "exec-server")):
                 continue
-            if not os.readlink(path / "fd/0").startswith("/dev/pts/"):
-                continue
-            env = dict(s.split("=", 1) for s in (path / "environ").read_bytes().decode().split("\0") if "=" in s)
             stat = (path / "stat").read_text().rsplit(")", 1)[1].split()
-            result.append({"pid": int(path.name), "start": stat[19], "argv": argv,
-                           "cwd": os.readlink(path / "cwd"), "env": env})
-        except (OSError, UnicodeError, ValueError):
+            if not int(stat[4]):
+                continue
+            proc = {"pid": int(path.name), "start": stat[19], "argv": argv,
+                    "tty": stat[4], "group": stat[2]}
+            try:
+                if not os.readlink(path / "fd/0").startswith("/dev/pts/"):
+                    continue
+                env = dict(s.split("=", 1) for s in (path / "environ").read_bytes().decode().split("\0") if "=" in s)
+                proc.update(cwd=os.readlink(path / "cwd"), env=env)
+            except PermissionError:
+                if not include_protected or path.stat().st_uid != os.getuid():
+                    continue
+                proc["protected"] = True
+            result.append(proc)
+        except (OSError, UnicodeError, ValueError, IndexError):
             continue
     return result
 

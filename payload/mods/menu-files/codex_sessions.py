@@ -223,6 +223,30 @@ def descendant(pid, root):
     return False
 
 
+def pane_process(address, term, proc, pane_stat):
+    session = os.environ.get("HC_SESSION", "default")
+    if not proc.get("protected"):
+        env = proc["env"]
+        if env.get("HC_TERMINAL_ID") == address and env.get("HC_SESSION", "default") == session:
+            return proc if descendant(proc["pid"], term["pid"]) else None
+        return None
+    if not pane_stat or proc["tty"] != pane_stat[4] or proc["group"] != pane_stat[5]:
+        return None
+    if not descendant(proc["pid"], term["pid"]):
+        return None
+    # Linux hides cwd and environ after Codex sets PR_SET_DUMPABLE=0.
+    # A descendant in this exact PTY's foreground group still belongs to the pane.
+    root = Path(f"/proc/{term['pid']}")
+    try:
+        cwd = os.readlink(root / "cwd")
+        env = dict(item.split("=", 1) for item in (root / "environ").read_text().split("\0") if "=" in item)
+    except (OSError, ValueError):
+        return None
+    if env.get("HC_TERMINAL_ID") != address or env.get("HC_SESSION", "default") != session:
+        return None
+    return {**proc, "cwd": cwd, "env": env}
+
+
 def guest_shell_thread(terminal):
     try:
         env = dict(item.split("=", 1) for item in
@@ -262,7 +286,7 @@ def scan_guest(panes, targets):
         except BlockingIOError:
             return 0
         addresses = targets if targets is not None else list(panes)
-        codex = processes()
+        codex = processes(include_protected=True)
         recorded = 0
         for address in addresses:
             try:
@@ -274,10 +298,12 @@ def scan_guest(panes, targets):
             created = term["created_ms"]
             if pane := panes.get(address):
                 bind_pane(DB, pane, address, created)
-            candidates = [proc for proc in codex
-                          if proc["env"].get("HC_TERMINAL_ID") == address
-                          and proc["env"].get("HC_SESSION", "default") == os.environ.get("HC_SESSION", "default")
-                          and descendant(proc["pid"], term["pid"])]
+            try:
+                pane_stat = Path(f"/proc/{term['pid']}/stat").read_text().rsplit(")", 1)[1].split()
+            except OSError:
+                continue
+            candidates = [candidate for proc in codex
+                          if (candidate := pane_process(address, term, proc, pane_stat)) is not None]
             for proc in candidates:
                 if not any(UUID.fullmatch(arg) for arg in proc["argv"][1:]):
                     try:
@@ -313,8 +339,8 @@ def list_sessions(address, pane):
     if pane:
         bind_pane(DB, pane, address, created)
     rows = history(DB, pane, address, created)
-    guest_shell = os.name != "nt" and (term.get("foreground") or {}).get("name") in SHELLS
-    if (not rows or guest_shell) and term["state"] == "live" and (os.name != "nt" or runs_wsl(term)):
+    guest = os.name != "nt"
+    if term["state"] == "live" and (guest or (not rows and runs_wsl(term))):
         collect({address: pane} if pane else {}, targets=[address])
         if get_terminal(address)["created_ms"] != created:
             raise ValueError("터미널이 변경됐습니다. 메뉴를 다시 여세요.")
