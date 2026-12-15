@@ -155,6 +155,27 @@ class CodexSessionsTest(unittest.TestCase):
             ])
             self.assertEqual(sessions.history(db, "p2", "t1", 99), [])
 
+    def test_migration_preserves_history_and_does_not_overwrite_new_data(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            legacy = root / "mods/menu-files/data"
+            destination = root / "data/menu-files/codex-sessions"
+            filename = "codex-sessions.sqlite"
+            sessions.record(legacy / filename, "t1", 10, FIRST, "기존 세션")
+            sessions.bind_pane(legacy / filename, "p1", "t1", 10)
+
+            sessions.migrate_data(legacy, destination)
+            self.assertFalse(legacy.exists())
+            self.assertEqual(sessions.history(destination / filename, "p1", "t2", 11), [
+                {"id": FIRST, "title": "기존 세션"},
+            ])
+
+            sessions.record(legacy / filename, "t3", 12, SECOND)
+            sessions.migrate_data(legacy, destination)
+            self.assertEqual(sessions.history(destination / filename, "p1", "t2", 11), [
+                {"id": FIRST, "title": "기존 세션"},
+            ])
+
     def test_record_rejects_text_that_is_not_a_session_id(self):
         with tempfile.TemporaryDirectory() as folder:
             db = Path(folder) / "history.sqlite"

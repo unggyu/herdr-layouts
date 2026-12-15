@@ -11,17 +11,33 @@ import subprocess
 import sys
 import time
 
+# Python bytecode in the mod directory would also trigger Herdr reloads.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 from collect_codex import UUID, find_titles, processes, resolve
 
-DATA = ROOT / "data"
+DATA = ROOT.parent.parent / "data" / "menu-files" / "codex-sessions"
 DB = DATA / "codex-sessions.sqlite"
 HC = (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/herdr-core/hc.exe"
       if os.name == "nt" else (shutil.which("herdr-core") or shutil.which("hc") or "hc"))
 WSL = Path(os.environ.get("SystemRoot", "C:/WINDOWS")) / "System32/wsl.exe"
 FLAGS = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 TERMINAL = re.compile(r"t[0-9a-z]+")
+
+
+def migrate_data(source, destination):
+    """Move existing history out of the watched mod directory."""
+    if destination.exists() or not source.is_dir():
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # A background scan and the menu can start at the same time.
+    try:
+        source.rename(destination)
+    except OSError:
+        if not destination.is_dir():
+            raise
 
 
 def connect(path):
@@ -397,6 +413,7 @@ def paste(targets, *, resume=False):
 
 def main():
     action, *args = sys.argv[1:]
+    migrate_data(ROOT / "data", DATA)
     if action == "scan":
         return {"recorded": collect(json.loads(args[0]))}
     if action == "list":
