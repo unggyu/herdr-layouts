@@ -43,8 +43,7 @@ export default class WslClipboard extends View {
         if (command.startsWith("copy-id:")) {
           const terminal = command.slice(8);
           try {
-            const r = await exec("__WINDOWS_ROOT__/System32/WindowsPowerShell/v1.0/powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -Value '" + terminal.replace(/'/g, "''") + "'"]);
-            if (r.code !== 0) throw new Error(r.stderr || r.stdout || "Clipboard copy failed");
+            cx.write_to_clipboard(terminal);
             notify({title: "터미널 ID 복사", body: terminal});
           } catch (error) {
             notify({title: "터미널 ID 복사 실패", body: String(error?.message ?? error), level: "error"});
