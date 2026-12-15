@@ -3,7 +3,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, panes, run, theme, home, openOverlay, window as win, nextCommand, shared } from "herdr";
-import { PANE_DRAG, PaneDrop } from "./pane-drag.js";
+import { PANE_DRAG, PaneDrop, passedThreshold } from "./pane-drag.js";
+import { TAB_DRAG, bindSpaceDrop, clearTabDrag, finishTabDrag, startTabDrag } from "./space-drop.js";
 import PaneGrid from "./pane-grid.js";
 
 const C = {
@@ -96,6 +97,7 @@ function iconButton(id, icon, onClick) {
 export default class TerminalsBar extends View {
   init(_props, cx) {
     this.pressedTab = null;
+    this.showSpaceTargets = false;
     this.paneDrop = new PaneDrop();
     this.paneDrop.clear();
     this.grid = new PaneGrid();
@@ -146,10 +148,11 @@ export default class TerminalsBar extends View {
         .text_size(13)
         .when(c.active, (el) => el.bg(C.tab).border_color(C.tabEdge))
         .when(!c.active, (el) => el.border_color("#00000000").hover((s) => s.bg(C.hover)))
-        .on_mouse_down("left", (_e, cx) => {
+        .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();
           this.paneDrop.clear();
           this.pressedTab = { id: c.id, space: space.id };
+          startTabDrag(e, space.id, c.id);
         })
         .on_window_mouse_up("left", (e) => this.paneDrop.rememberGripTarget(e, c.id, p))
         .on_mouse_up("left", (e, cx) => {
@@ -178,13 +181,37 @@ export default class TerminalsBar extends View {
         );
     };
 
+    const destinations = this.showSpaceTargets
+      ? spaces().filter(s => s.id !== space.id && s.machine === space.machine)
+      : [];
+
     return h_flex()
       .id("terminals-bar")
       .on_mouse_up("left", () => { this.pressedTab = null; this.paneDrop.clear(); })
-      .on_mouse_down_out((e) => { this.pressedTab = null; this.paneDrop.outsidePress(e); })
-      .when(Boolean(shared(PANE_DRAG)), (el) => el.on_window_mouse_move((e) => {
+      .on_mouse_down_out((e) => {
+        this.pressedTab = null;
+        this.paneDrop.outsidePress(e);
+        clearTabDrag();
+      })
+      .on_window_mouse_move((e, cx) => {
+        const drag = shared(PANE_DRAG) ?? shared(TAB_DRAG);
+        const show = Boolean(drag && e.pressed_button === "left" && passedThreshold(drag, e.position));
+        if (show !== this.showSpaceTargets) {
+          this.showSpaceTargets = show;
+          cx.notify();
+        }
         if (e.pressed_button !== "left") this.paneDrop.clear();
-      }))
+      })
+      .on_window_mouse_up("left", (e, cx) => {
+        if (e.bounds && (e.position.y < e.bounds.y || e.position.y >= e.bounds.y + e.bounds.height)) {
+          this.pressedTab = null;
+        }
+        finishTabDrag(cx);
+        if (this.showSpaceTargets) {
+          this.showSpaceTargets = false;
+          cx.notify();
+        }
+      })
       .size_full()
       .gap(8)
       .items_center()
@@ -222,7 +249,14 @@ export default class TerminalsBar extends View {
           .on_window_mouse_up("left", (e, cx) => this.paneDrop.releaseGrip(e, cx))
           .children(space.tabs.map(tab)),
       )
-      .child(div().flex_1())
+      .child(h_flex().flex_1().h(30).items_center().gap(4)
+        .min_w(destinations.length ? 104 : 0).overflow_x_scroll()
+        .children(destinations.map(destination => bindSpaceDrop(
+          h_flex().id(`tm-drop-${destination.id}`).h_full().flex_none().max_w(144).px(8)
+            .items_center().rounded(7).border_1().border_color(t.accent).text_color(t.accent)
+            .tooltip(destination.name).child(div().truncate().child(destination.name)),
+          destination, t,
+        ))))
       .child(iconButton("tm-keys", "command", () => run("app.palette")))
       .child(iconButton("tm-new", "plus", () => run("tab.new", { space: space.id })))
       .when(Boolean(w.buttons), (el) =>
