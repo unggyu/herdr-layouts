@@ -77,7 +77,7 @@ export class PaneDrop {
 
   releaseGrip(e, cx) {
     const drag = shared(PANE_DRAG);
-    if (!drag?.grip) return;
+    if (!drag?.grip || !contains(e.bounds, e.position)) return;
     cx.timer.after(0, (cx) => {
       const drop = this.gripDrop;
       if (drop?.pressedAt === drag.pressedAt) this.gripDrop = null;

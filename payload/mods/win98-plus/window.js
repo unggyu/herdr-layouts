@@ -59,6 +59,6 @@ export default class PaneWindow {
       onDouble: () => run("pane.zoom", { pane: id }),
       onRight: menu,
     });
-    return root(u, div().size_full().flex().flex_col().bg(C.face).pb(u(1))).child(withPaneDrag(bar, p));
+    return root(u, div().size_full().flex().flex_col().bg(C.face).pb(u(1))).child(withPaneDrag(bar, p, active ? C.white : C.text));
   }
 }

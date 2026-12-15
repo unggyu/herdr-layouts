@@ -7,6 +7,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { spaces, panes, agents, run, shared, setShared, nextCommand, exec, layouts, home, settings, openOverlay, closeOverlay } from "herdr";
 import { PANE_DRAG, PaneDrop } from "./pane-drag.js";
+import { clearTabDrag, finishTabDrag, startTabDrag } from "./space-drop.js";
 import PaneGrid from "./pane-grid.js";
 import {
   C, ASSETS, unit, root, bevel, button, etch, grip, icon, programIcon, sfx, apps, setApp, label, own,
@@ -328,10 +329,12 @@ export default class Taskbar {
       null,
       {
         toggled: pressed,
-        onDown: (_e, cx) => {
+        onDown: (e, cx) => {
           cx.stop_propagation();
           this.paneDrop.clear();
-          this.pressedTab = { id: t.id, space: this.space()?.id };
+          const space = this.space()?.id;
+          this.pressedTab = { id: t.id, space };
+          startTabDrag(e, space, t.id);
         },
         pad: [0, 3],
         h: 22,
@@ -523,7 +526,17 @@ export default class Taskbar {
       v_flex()
         .id("taskbar")
         .on_mouse_up("left", () => { this.pressedTab = null; this.paneDrop.clear(); })
-        .on_mouse_down_out((e) => { this.pressedTab = null; this.paneDrop.outsidePress(e); })
+        .on_mouse_down_out((e) => {
+          this.pressedTab = null;
+          this.paneDrop.outsidePress(e);
+          clearTabDrag();
+        })
+        .on_window_mouse_up("left", (e, cx) => {
+          if (e.bounds && (e.position.y < e.bounds.y || e.position.y >= e.bounds.y + e.bounds.height)) {
+            this.pressedTab = null;
+          }
+          finishTabDrag(cx);
+        })
         .when(Boolean(shared(PANE_DRAG)), (el) => el.on_window_mouse_move((e) => {
           if (e.pressed_button !== "left") this.paneDrop.clear();
         }))
