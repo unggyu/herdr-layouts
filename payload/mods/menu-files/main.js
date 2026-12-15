@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, appHome, checking, window, settings } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -21,6 +21,19 @@ async function checkout(folder, on) {
   return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
 }
 
+function tabTargets(tab) {
+  return panes().filter(pane => pane.tab === tab && /^t[0-9a-z]+$/.test(pane.terminal ?? ""))
+    .map(({pane, terminal, name, title}) => ({pane, terminal, label: name || title}));
+}
+
+function codexItems(tab, paneTarget) {
+  return [
+    ["모든 스페이스의 모든 탭 복원", "codex.resume-batch", {scope: "all"}],
+    ["현재 탭 복원", "codex.resume-batch", {tab}],
+    ["Codex 세션 ID", "codex.sessions", paneTarget ?? {tab}],
+  ];
+}
+
 function items(p, git) {
   p = p ?? {};
   const tg = p.target ?? {};
@@ -32,7 +45,10 @@ function items(p, git) {
       const parent = term?.parent && all.find((t) => t.address === term.parent);
       // Once they go to the program, Shift+right-click still opens this menu.
       const toProgram = term?.labels?.["herdr.right-click"] === "program";
+      const codex = tg.terminal && /^t[0-9a-z]+$/.test(tg.terminal) && window()?.platform === "windows";
       return [
+        ...(codex ? codexItems(panes().find(pane => pane.pane === tg.pane)?.tab,
+          {pane: tg.pane, terminal: tg.terminal}) : []),
         ...(tg.terminal ? [[`터미널 ID 복사: ${tg.terminal}`, "terminal.copy_id", { terminal: tg.terminal }]] : []),
         ["기본 앱으로 열기", "file.open", { terminal: tg.terminal }],
         ["파일 탐색기에서 보기", "file.reveal", { terminal: tg.terminal }],
@@ -53,6 +69,8 @@ function items(p, git) {
     }
     case "tab":
       return [
+        ...(window()?.platform === "windows" && tabTargets(tg.id).length
+          ? codexItems(tg.id) : []),
         ["Rename", "tab.rename", { id: tg.id }],
         ["New tab", "tab.new", { space: tg.space }],
         ["Close", "tab.close", { id: tg.id }],
@@ -94,9 +112,33 @@ export default class Menu extends View {
   init(_props, cx) {
     this.at = 0;
     this.git = null;
+    this.sessions = [];
+    this.sessionMessage = "Codex 세션 ID를 불러오는 중…";
     this.handle = cx.focus_handle();
     this.handle.focus();
     const p = props();
+    const target = p?.target;
+    if (p?.tab === "codex-sessions" && target?.terminal && !checking()) {
+      cx.spawn(async (cx) => {
+        try {
+          const home = settings()?.wsl ? appHome().replaceAll("\\", "/").replace(/^([a-z]):/i, (_, drive) => "/mnt/" + drive.toLowerCase()) : appHome();
+          const result = await exec(settings()?.wsl ? "/usr/bin/python3" : "__HERDR_PYTHON__", [
+            "-I", `${home}/mods/menu-files/codex_sessions.py`, "list",
+            target.terminal, target.pane,
+          ], {timeout: 120000});
+          const data = JSON.parse(result.stdout);
+          if (result.code !== 0 || data.error) throw new Error(data.error || result.stderr);
+          this.sessions = data.sessions.map(({id, title}) => [
+            `${target.terminal} · ${title || "제목을 확인할 수 없음"}`, "codex.paste",
+            {...target, created: data.created, id},
+          ]);
+          this.sessionMessage = "기록된 Codex 세션 ID가 없습니다.";
+        } catch {
+          this.sessionMessage = "Codex 세션 ID를 불러오지 못했습니다.";
+        }
+        cx.notify();
+      });
+    }
     const space = p?.tab === "space" && spaces().find((s) => s.id === p.target?.id);
     const folder = space && place(space);
     if (folder)
@@ -106,11 +148,43 @@ export default class Menu extends View {
       });
   }
 
+  rows() {
+    const context = props();
+    if (context?.tab !== "codex-sessions") return items(context, this.git);
+    const {tab, terminal} = context.target;
+    if (terminal) {
+      if (!this.sessions.length) return [];
+      return [
+        ["이 페인에 최신 세션 ID 붙여넣기", "codex.paste", this.sessions[0][2]],
+        ...this.sessions,
+      ];
+    }
+    return [
+      ["현재 탭에 최신 세션 ID만 붙여넣기", "codex.paste-tab", {tab}],
+      ...tabTargets(tab).map(({pane, terminal, label}) => [
+        label ? `${terminal} · ${label}` : terminal, "codex.sessions", {pane, terminal},
+      ]),
+    ];
+  }
+
   choose(i, cx) {
-    const it = items(props(), this.git)[i];
+    const it = this.rows()[i];
     if (!it) return;
-    closeOverlay(props()?.overlay);
+    const context = props();
+    closeOverlay(context?.overlay);
     if (it[1] === "terminal.copy_id") run("wsl-clipboard.copy-id:" + it[2].terminal);
+    else if (it[1] === "codex.sessions") {
+      openOverlay({ mod: "menu-files", kind: "popup", width: 545, height: 400,
+        props: { tab: "codex-sessions", target: it[2] } });
+    }
+    else if (it[1] === "codex.paste") {
+      run("wsl-clipboard.paste-codex:" + JSON.stringify({targets: [it[2]]}));
+    }
+    else if (it[1] === "codex.paste-tab" || it[1] === "codex.resume-batch") {
+      run("wsl-clipboard.paste-codex:" + JSON.stringify({
+        ...it[2], batch: true, resume: it[1] === "codex.resume-batch", targets: [],
+      }));
+    }
     else if (it[1] === "session.history") openOverlay({mod:"session-history",kind:"dialog",width:1000,height:680,props:it[2]});
     else if (it[1] === "file.open") run("wsl-clipboard.open:" + it[2].terminal);
     else if (it[1] === "file.reveal") run("wsl-clipboard.reveal:" + it[2].terminal);
@@ -120,7 +194,8 @@ export default class Menu extends View {
 
   render(cx) {
     const t = theme();
-    const list = items(props(), this.git);
+    const list = this.rows();
+    const isHistory = props()?.tab === "codex-sessions";
     return v_flex()
       .id("menu")
       .track_focus(this.handle)
@@ -129,11 +204,13 @@ export default class Menu extends View {
       .p(5)
       .bg(t.popover)
       .text_size(12.8)
+      .when(isHistory || props()?.tab === "pane", el => el.h_full().overflow_y_scrollbar())
       .on_key_down((e, cx) => {
-        if (e.key === "down") this.at = (this.at + 1) % list.length;
+        if (e.key === "escape") closeOverlay(props().overlay);
+        else if (!list.length) return;
+        else if (e.key === "down") this.at = (this.at + 1) % list.length;
         else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
         else if (e.key === "enter") this.choose(this.at, cx);
-        else if (e.key === "escape") closeOverlay(props().overlay);
         else return;
         cx.notify();
       })
@@ -143,7 +220,7 @@ export default class Menu extends View {
             .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
-            .h(31)
+            .h(isHistory && it[2].id ? 46 : 31)
             .px(8)
             .gap(9)
             .rounded(7)
@@ -154,9 +231,13 @@ export default class Menu extends View {
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.choose(i, cx))
             .child(svg(menuIcon(it[1])).size(14).flex_none().text_color(t.muted))
-            .child(div().flex_1().child(it[0]))
+            .child(v_flex().flex_1().min_w(0)
+              .child(div().truncate().child(it[0]))
+              .when(isHistory && Boolean(it[2].id), el => el.child(div().text_size(11).text_color(t.muted).child(it[2].id))))
             .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),
         ),
-      );
+      )
+      .when(isHistory && Boolean(props()?.target?.terminal) && this.sessions.length === 0,
+        el => el.child(div().p(8).text_color(t.muted).child(this.sessionMessage)));
   }
 }

@@ -17,9 +17,9 @@
 #
 # The attach asks for size 0x0, which the core never applies, so the
 # terminal keeps the size Herdr gave it.
-import json, os, re, struct, subprocess, sys, threading, time
+import json, os, re, shutil, struct, subprocess, sys, threading, time
 
-HC = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "herdr-core", "hc.exe") if os.name == "nt" else "hc"
+HC = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "herdr-core", "hc.exe") if os.name == "nt" else (shutil.which("herdr-core") or shutil.which("hc") or "hc")
 
 DATA, CREDIT, CLOSE = 0, 1, 2
 GAP = 0.03      # between keys, as hc keys does: a lone Esc and what follows stay apart
@@ -215,6 +215,8 @@ class Stream:
         else:
             self.carry = ""
         self.modes.feed(s)
+        if os.name != "nt":
+            self.modes.painted = True
 
 
 def type_into(conn, terminal, items, until):

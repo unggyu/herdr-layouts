@@ -1,0 +1,468 @@
+"""Record Codex IDs for Windows Herdr terminals running WSL."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import shutil
+import subprocess
+import sys
+import time
+
+# Python bytecode in the mod directory would also trigger Herdr reloads.
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+from collect_codex import UUID, find_titles, processes, resolve
+
+DATA = ROOT.parent.parent / "data" / "menu-files" / "codex-sessions"
+DB = DATA / "codex-sessions.sqlite"
+HC = (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/herdr-core/hc.exe"
+      if os.name == "nt" else (shutil.which("herdr-core") or shutil.which("hc") or "hc"))
+WSL = Path(os.environ.get("SystemRoot", "__WINDOWS_ROOT__")) / "System32/wsl.exe"
+FLAGS = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+TERMINAL = re.compile(r"t[0-9a-z]+")
+SHELLS = {"bash", "sh", "zsh", "fish", "dash", "ksh", "nu"}
+CODEX_EXIT = re.compile(
+    r"^(?:To reconnect, run:|To continue this session, run:)[ \t]*\n"
+    r"[ \t]+codex resume ([a-f0-9-]{36})[ \t]*$",
+    re.MULTILINE,
+)
+
+
+def migrate_data(source, destination):
+    """Move existing history out of the watched mod directory."""
+    if destination.exists() or not source.is_dir():
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # A background scan and the menu can start at the same time.
+    try:
+        source.rename(destination)
+    except OSError:
+        if not destination.is_dir():
+            raise
+
+
+def connect(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path)
+    db.executescript("""CREATE TABLE IF NOT EXISTS sessions (
+        terminal TEXT, created INTEGER, session_id TEXT, seen INTEGER,
+        PRIMARY KEY (terminal, created, session_id)
+    );
+    CREATE TABLE IF NOT EXISTS pane_bindings (
+        terminal TEXT, created INTEGER, pane TEXT,
+        PRIMARY KEY (terminal, created)
+    );
+    CREATE TABLE IF NOT EXISTS session_titles (
+        session_id TEXT PRIMARY KEY, title TEXT
+    );""")
+    return db
+
+
+def save_titles(path, titles):
+    with closing(connect(path)) as db, db:
+        db.executemany("""INSERT INTO session_titles VALUES (?, ?)
+            ON CONFLICT (session_id) DO UPDATE SET title=excluded.title""",
+            ((session_id, title.strip()) for session_id, title in titles.items() if title and title.strip()))
+
+
+def record(path, terminal, created, session_id, title=None):
+    if not UUID.fullmatch(session_id):
+        raise ValueError("Invalid Codex session ID")
+    with closing(connect(path)) as db, db:
+        db.execute("""INSERT INTO sessions VALUES (?, ?, ?, ?)
+            ON CONFLICT (terminal, created, session_id) DO UPDATE SET seen=excluded.seen""",
+            (terminal, created, session_id, time.time_ns()))
+    if title:
+        save_titles(path, {session_id: title})
+
+
+def bind_pane(path, pane, terminal, created):
+    with closing(connect(path)) as db, db:
+        db.execute("""INSERT INTO pane_bindings VALUES (?, ?, ?)
+            ON CONFLICT (terminal, created) DO UPDATE SET pane=excluded.pane""",
+            (terminal, created, pane))
+
+
+def history(path, pane, terminal, created):
+    if not path.is_file():
+        return []
+    with closing(connect(path)) as db:
+        rows = db.execute("""SELECT s.session_id, t.title FROM sessions s
+            LEFT JOIN pane_bindings p USING (terminal, created)
+            LEFT JOIN session_titles t USING (session_id)
+            WHERE (s.terminal=? AND s.created=?) OR p.pane=?
+            GROUP BY s.session_id ORDER BY MAX(s.seen) DESC""",
+            (terminal, created, pane))
+        return [{"id": session_id, "title": title} for session_id, title in rows]
+
+
+def missing_titles(path):
+    if not path.is_file():
+        return []
+    with closing(connect(path)) as db:
+        return [row[0] for row in db.execute("""SELECT DISTINCT s.session_id
+            FROM sessions s LEFT JOIN session_titles t USING (session_id) WHERE t.title IS NULL""")]
+
+
+def output(*args, timeout=12, data=None):
+    return subprocess.run(
+        [str(a) for a in args], input=data, capture_output=True, timeout=timeout,
+        check=True, **FLAGS,
+    ).stdout
+
+
+def get_terminal(address):
+    if not TERMINAL.fullmatch(address):
+        raise ValueError("Unsupported Herdr terminal")
+    return json.loads(output(HC, "get", address, "--json"))
+
+
+def runs_wsl(term):
+    return (term.get("foreground") or {}).get("name", "").lower() == "wsl.exe"
+
+
+def inspect_terminal(address):
+    try:
+        term = get_terminal(address)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None
+    if (term.get("state") != "live" or not term.get("pid") or not term.get("created_ms")
+            or not term.get("labels", {}).get("herdr.tab")):
+        return None
+    info = {"address": address, "pid": term["pid"], "created": term["created_ms"]}
+    if runs_wsl(term):
+        info.update(title=term.get("title", ""), screen_text="")
+        try:
+            info["screen_text"] = output(HC, "read", address, "--lines", "0").decode("utf-8", errors="replace")
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return info
+
+
+def collect(panes, *, targets=None):
+    # One scan per app home, including during a live layout reload.
+    if os.name != "nt":
+        return scan_guest(panes, targets)
+    import msvcrt
+
+    DATA.mkdir(parents=True, exist_ok=True)
+    with (DATA / "scan.lock").open("a+b") as lock:
+        lock.seek(0)
+        try:
+            # An interactive request can wait for the periodic scan already in progress.
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK if targets is not None else msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return 0
+        return scan(panes, targets=targets)
+
+
+def scan(panes, *, targets=None):
+    if targets is None:
+        live = json.loads(output(HC, "ls", "--json"))["terminals"]
+        targets = [t["address"] for t in live if t.get("state") == "live"]
+    addresses = [address for address in targets if TERMINAL.fullmatch(address)]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        terminals = {t["address"]: t for t in pool.map(inspect_terminal, addresses) if t}
+    for address, pane in panes.items():
+        if address in terminals:
+            bind_pane(DB, pane, address, terminals[address]["created"])
+    unknown_titles = missing_titles(DB)
+    terminals = {address: term for address, term in terminals.items() if "screen_text" in term}
+    if not terminals and not unknown_titles:
+        return 0
+
+    raw = output(WSL, "--list", "--running", "--quiet")
+    distros = raw.decode("utf-16-le" if b"\0" in raw else "utf-8").lstrip("\ufeff").splitlines()
+    drive, tail = os.path.splitdrive(str(ROOT / "collect_codex.py"))
+    script = "/mnt/" + drive[0].lower() + tail.replace("\\", "/")
+    cache_path = DATA / "process-cache.json"
+    try:
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        cache = {}
+    count = 0
+    for distro in filter(None, map(str.strip, distros)):
+        if distro.startswith("docker-"):
+            continue
+        request = {**cache.get(distro, {}), "terminals": list(terminals.values()),
+                   "missing_titles": unknown_titles}
+        try:
+            result = json.loads(output(WSL, "-d", distro, "--exec", "/usr/bin/python3", script,
+                                       timeout=90, data=json.dumps(request).encode("utf-8")))
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            print(f"Codex inventory failed in {distro}: {error}", file=sys.stderr)
+            continue
+        cache[distro] = {key: result[key] for key in ("boot_id", "process_cache")}
+        if result.get("titles"):
+            save_titles(DB, result["titles"])
+        for row in result["records"]:
+            address = row["terminal"]
+            if row["session_id"] and address in terminals:
+                record(DB, address, terminals[address]["created"], row["session_id"], row.get("title"))
+                count += 1
+    temporary = cache_path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(cache), encoding="utf-8")
+    temporary.replace(cache_path)
+    return count
+
+
+def descendant(pid, root):
+    while pid > 1:
+        if pid == root:
+            return True
+        try:
+            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            pid = int(fields[1])
+        except (OSError, ValueError, IndexError):
+            return False
+    return False
+
+
+def guest_shell_thread(terminal):
+    try:
+        env = dict(item.split("=", 1) for item in
+                   Path(f"/proc/{terminal['pid']}/environ").read_text().split("\0") if "=" in item)
+    except (OSError, ValueError):
+        return None
+    session = env.get("HERDR_MIGRATED_THREAD", "")
+    return session if UUID.fullmatch(session) else None
+
+
+def guest_exit_session(address, term):
+    if (term.get("foreground") or {}).get("name") not in SHELLS:
+        return None
+    try:
+        screen = json.loads(output(HC, "read", address, "--json", "--lines", "40", timeout=3))["text"]
+        screen = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", screen).replace("\r\n", "\n")
+        last = None
+        for match in CODEX_EXIT.finditer(screen):
+            last = match[1]
+        if not last or not UUID.fullmatch(last):
+            return None
+        home = Path.home() / ".codex" / "state_5.sqlite"
+        with closing(sqlite3.connect(f"{home.as_uri()}?mode=ro", uri=True, timeout=2)) as db:
+            return db.execute("""SELECT id, COALESCE(NULLIF(name, ''), title) FROM threads
+                WHERE id = ? AND archived = 0 AND source IN ('cli', 'vscode')""", (last,)).fetchone()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, sqlite3.Error):
+        return None
+
+
+def scan_guest(panes, targets):
+    import fcntl
+
+    DATA.mkdir(parents=True, exist_ok=True)
+    with (DATA / "scan.lock").open("a+b") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if targets is not None else fcntl.LOCK_NB))
+        except BlockingIOError:
+            return 0
+        addresses = targets if targets is not None else list(panes)
+        codex = processes()
+        recorded = 0
+        for address in addresses:
+            try:
+                term = get_terminal(address)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue
+            if term.get("state") != "live" or not term.get("pid"):
+                continue
+            created = term["created_ms"]
+            if pane := panes.get(address):
+                bind_pane(DB, pane, address, created)
+            candidates = [proc for proc in codex
+                          if proc["env"].get("HC_TERMINAL_ID") == address
+                          and proc["env"].get("HC_SESSION", "default") == os.environ.get("HC_SESSION", "default")
+                          and descendant(proc["pid"], term["pid"])]
+            for proc in candidates:
+                if not any(UUID.fullmatch(arg) for arg in proc["argv"][1:]):
+                    try:
+                        term["screen_text"] = output(HC, "read", address, "--lines", "0", timeout=3).decode("utf-8", "replace")
+                    except (OSError, subprocess.SubprocessError):
+                        term["screen_text"] = ""
+                resolved, _ = resolve(proc, term)
+                if resolved:
+                    record(DB, address, created, resolved["id"], resolved["name"] or resolved["title"])
+                    recorded += 1
+                    break
+            else:
+                exited = guest_exit_session(address, term) if targets is not None else None
+                if exited:
+                    previous = history(DB, panes.get(address), address, created)
+                    if not any(row["id"] == exited[0] for row in previous):
+                        if get_terminal(address)["created_ms"] == created:
+                            record(DB, address, created, *exited)
+                            recorded += 1
+                    continue
+                if session := guest_shell_thread(term):
+                    if not any(row["id"] == session for row in history(DB, panes.get(address), address, created)):
+                        titles = find_titles([str(Path.home() / ".codex")], {session})
+                        if session in titles:
+                            record(DB, address, created, session, titles[session])
+                            recorded += 1
+        return recorded
+
+
+def list_sessions(address, pane):
+    term = get_terminal(address)
+    created = term["created_ms"]
+    if pane:
+        bind_pane(DB, pane, address, created)
+    rows = history(DB, pane, address, created)
+    guest_shell = os.name != "nt" and (term.get("foreground") or {}).get("name") in SHELLS
+    if (not rows or guest_shell) and term["state"] == "live" and (os.name != "nt" or runs_wsl(term)):
+        collect({address: pane} if pane else {}, targets=[address])
+        if get_terminal(address)["created_ms"] != created:
+            raise ValueError("터미널이 변경됐습니다. 메뉴를 다시 여세요.")
+        rows = history(DB, pane, address, created)
+    return {"sessions": rows, "created": str(created)}
+
+
+def tab_sessions(targets):
+    def inspect(target):
+        address, pane = target["terminal"], target["pane"]
+        try:
+            term = get_terminal(address)
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return None
+        created = term["created_ms"]
+        bind_pane(DB, pane, address, created)
+        return {"terminal": address, "pane": pane, "created": str(created),
+                "sessions": history(DB, pane, address, created),
+                "scan": term["state"] == "live" and (os.name != "nt" or runs_wsl(term))}
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        rows = [row for row in pool.map(inspect, targets) if row]
+    missing = {row["terminal"]: row["pane"] for row in rows if not row["sessions"] and row["scan"]}
+    if missing:
+        collect(missing, targets=list(missing))
+        for row in rows:
+            if row["terminal"] in missing:
+                row["sessions"] = history(DB, row["pane"], row["terminal"], int(row["created"]))
+    return {"panes": rows}
+
+
+def empty_shell(terminal, term):
+    foreground = (term.get("foreground") or {}).get("name", "").lower()
+    if os.name == "nt":
+        shell = foreground == "wsl.exe"
+    else:
+        if not foreground and term.get("pid"):
+            # A shell with no foreground child may not have a foreground record.
+            proc = Path(f"/proc/{term['pid']}")
+            try:
+                fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+                if fields[2] == fields[5]:
+                    foreground = (proc / "comm").read_text().strip()
+            except (OSError, IndexError):
+                return False
+        shell = foreground in SHELLS
+    if not shell:
+        return False
+    screen = output(HC, "read", terminal, "--lines", "0", timeout=4).decode("utf-8", "replace")
+    lines = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", screen).splitlines()
+    prompt = next((line.strip() for line in reversed(lines) if line.strip()), "")
+    # Never enter a command into a running tool or a shell with a visible draft.
+    return bool(re.fullmatch(r"(?:[\w.-]+@[\w.-]+:[^$#]*[#$]|(?:bash|sh)-[\d.]+[#$]|[❯%])", prompt))
+
+
+def paste(targets, *, resume=False):
+    sys.path.insert(0, str(ROOT.parent / "wsl-clipboard"))
+    from terminal_input import Conn, type_into
+
+    ready = {}
+    missing = {}
+    errors = {}
+    def prepare(target, *, retry=True):
+        address, pane = target["terminal"], target["pane"]
+        if address in ready:
+            return
+        try:
+            term = get_terminal(address)
+            created = term["created_ms"]
+            if term["state"] != "live":
+                raise ValueError("터미널이 입력 가능한 상태가 아닙니다.")
+            if "created" in target and target["created"] != str(created):
+                raise ValueError("터미널이 변경됐습니다. 메뉴를 다시 여세요.")
+            rows = history(DB, pane, address, created)
+            if not rows:
+                if retry and "id" not in target and (os.name != "nt" or runs_wsl(term)):
+                    missing[address] = {**target, "created": str(created)}
+                return
+            session_id = target.get("id", rows[0]["id"])
+            if not UUID.fullmatch(session_id) or all(row["id"] != session_id for row in rows):
+                raise ValueError("해당 세션 기록을 찾을 수 없습니다.")
+            ready[address] = (created, session_id)
+        except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+            errors[address] = str(error)
+
+    for target in targets:
+        prepare(target)
+    if missing:
+        try:
+            collect({address: target["pane"] for address, target in missing.items() if target["pane"]},
+                    targets=list(missing))
+            for target in missing.values():
+                prepare(target, retry=False)
+        except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
+            errors.update(dict.fromkeys(missing, str(error)))
+    skipped = len({target["terminal"] for target in targets} - ready.keys() - errors.keys())
+
+    if not ready:
+        return {"pasted": 0, "skipped": skipped, "errors": errors}
+
+    connection = Conn()
+    try:
+        def send(item):
+            address, (created, session_id) = item
+            try:
+                if resume or missing:
+                    current = get_terminal(address)
+                    if current["created_ms"] != created or current["state"] != "live":
+                        raise ValueError("터미널이 변경됐습니다. 메뉴를 다시 여세요.")
+                if resume:
+                    if not empty_shell(address, current):
+                        return address, None, False
+                    text = f"\x1b[200~codex --yolo resume {session_id}\x1b[201~"
+                    items = [{"text": text}, {"key": "enter", "mods": 0}]
+                else:
+                    items = [{"text": session_id}]
+                type_into(connection, address, items, time.time() + 25)
+                return address, None, True
+            except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+                return address, str(error), False
+
+        with ThreadPoolExecutor(max_workers=3 if resume else 8) as pool:
+            results = list(pool.map(send, ready.items()))
+    finally:
+        connection.p.stdin.close()
+    errors.update((address, error) for address, error, _ in results if error is not None)
+    skipped += sum(error is None and not sent for _, error, sent in results)
+    return {"pasted": sum(sent for _, _, sent in results), "skipped": skipped, "errors": errors}
+
+
+def main():
+    action, *args = sys.argv[1:]
+    migrate_data(ROOT / "data", DATA)
+    if action == "scan":
+        return {"recorded": collect(json.loads(args[0]))}
+    if action == "list":
+        return list_sessions(*args)
+    if action == "list-tab":
+        return tab_sessions(json.loads(args[0]))
+    if action == "paste":
+        request = json.loads(args[0])
+        return paste(request["targets"], resume=request.get("resume") is True)
+    raise ValueError("Invalid Codex session action")
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main()))
+    except (OSError, ValueError, RuntimeError, KeyError, sqlite3.Error, subprocess.SubprocessError) as error:
+        print(json.dumps({"error": str(error)}))
+        sys.exit(1)
