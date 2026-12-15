@@ -5,6 +5,8 @@ import { spaces, panes, run, openOverlay, theme, window, shared, setShared, layo
 import { PANE_DRAG, canMovePane, movePane, passedThreshold } from "./pane-drag.js";
 import PaneGrid from "./pane-grid.js";
 
+const TAB_DRAG = "tab-drag.source";
+
 function find(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
@@ -96,7 +98,7 @@ export default class Tabs extends View {
 
   releaseGrip(e, cx) {
     const drag = shared(PANE_DRAG);
-    if (!drag?.grip) return;
+    if (!drag?.grip || !contains(e.bounds, e.position)) return;
     cx.timer.after(0, (cx) => {
       const drop = this.gripDrop;
       if (drop?.pressedAt === drag.pressedAt) this.gripDrop = null;
@@ -213,6 +215,9 @@ export default class Tabs extends View {
           clearPaneDrag();
           this.pressed = i;
           if (e.click_count === 2) run("tab.rename", { id: c.id });
+          if (e.click_count === 1) {
+            setShared(TAB_DRAG, { tab: c.id, space: space.id, start: e.position, pressedAt: Date.now() });
+          }
         })
         .on_window_mouse_up("left", (e) => {
           const drag = shared(PANE_DRAG);
@@ -261,7 +266,21 @@ export default class Tabs extends View {
     };
     return h_flex().id("mac-native-tab-bar").size_full().min_w(0).pl(lightsPadding).gap(8).items_center()
       .on_mouse_up("left", () => { this.pressed = null; clearPaneDrag(); })
-      .on_mouse_down_out(() => { this.pressed = null; clearPaneDrag(); })
+      .on_window_mouse_up("left", (e, cx) => {
+        if (!contains(e.bounds, e.position)) this.pressed = null;
+        const drag = shared(TAB_DRAG);
+        if (!drag) return;
+        cx.timer.after(0, () => {
+          if (shared(TAB_DRAG)?.pressedAt === drag.pressedAt) {
+            setShared(TAB_DRAG, null);
+          }
+        });
+      })
+      .on_mouse_down_out(() => {
+        this.pressed = null;
+        clearPaneDrag();
+        if (shared(TAB_DRAG)) setShared(TAB_DRAG, null);
+      })
       .when(Boolean(paneDrag), el => el.on_window_mouse_move(e => {
         if (e.pressed_button !== "left") clearPaneDrag();
       }))

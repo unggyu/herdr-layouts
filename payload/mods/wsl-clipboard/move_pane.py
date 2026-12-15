@@ -1,4 +1,4 @@
-"""Move an existing pane within a single Herdr layout document."""
+"""Move existing panes and tabs within one Herdr layout document."""
 
 import importlib.util
 import json
@@ -100,17 +100,47 @@ def move_pane(document, request):
         raise ValueError("The source space is no longer available.")
     tabs = space["tabs"]
     source = next((t for t in tabs if t["id"] == local("source")), None)
-    destination = next((t for t in tabs if t["id"] == local("destination")), None)
-    if source is None or destination is None or source is destination:
-        raise ValueError("Choose a different window in the same space.")
+    if source is None:
+        raise ValueError("The source tab is no longer available.")
+
+    if request.get("destinationSpace"):
+        destination_space = next(
+            (s for s in document["spaces"] if s["id"] == local("destinationSpace")), None,
+        )
+        if destination_space is None or destination_space is space:
+            raise ValueError("Choose a different space on the same machine.")
+        destination_tabs = destination_space["tabs"]
+        if not request.get("pane"):
+            tabs.remove(source)
+            destination_tabs.append(source)
+            return
+    else:
+        destination = next((t for t in tabs if t["id"] == local("destination")), None)
+        if destination is None or source is destination:
+            raise ValueError("Choose a different tab in the same space.")
 
     pane_id = local("pane")
     source_path = pane_path(source["root"], pane_id)
     if not source_path:
-        raise ValueError("The pane is no longer in the source window.")
+        raise ValueError("The pane is no longer in the source tab.")
     movable = next((node["movable"] for node in reversed(source_path) if "movable" in node), True)
     if not movable:
         raise ValueError("The layout has disabled moving this pane.")
+
+    if request.get("destinationSpace"):
+        if all(len(parent["children"]) == 1 for parent in source_path[:-1]):
+            tabs.remove(source)
+            destination_tabs.append(source)
+        else:
+            pane = remove_pane(source, source_path)
+            set_size(pane, None)
+            tab_id = "tb" + uuid4().hex
+            destination_tabs.append({
+                "id": tab_id, "name": pane.get("title") or "",
+                "root": {"id": tab_id, "type": "row", "children": [pane]},
+            })
+        return
+
     if pane_path(destination["root"], pane_id):
         raise ValueError("The destination already contains this pane.")
     target_path = pane_path(destination["root"], local("beside")) if request.get("beside") else None

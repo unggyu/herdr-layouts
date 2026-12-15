@@ -68,3 +68,40 @@ class PaneMoveTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 module.move_pane(self.document, {**self.request, **changes})
             self.assertEqual(self.document, before)
+
+
+    def test_move_tab_keeps_the_complete_layout_in_the_other_space(self):
+        target = {"id": "other", "tabs": []}
+        self.document["spaces"].append(target)
+        before = copy.deepcopy(self.source)
+        module.move_pane(self.document, {
+            "space": "space", "source": "source", "destinationSpace": "other",
+        })
+        self.assertEqual(self.tabs, [self.destination])
+        self.assertEqual(target["tabs"], [before])
+
+    def test_move_split_pane_opens_a_new_tab(self):
+        target = {"id": "other", "tabs": [self.destination]}
+        self.document["spaces"].append(target)
+        module.move_pane(self.document, {**self.request, "destinationSpace": "other"})
+        self.assertEqual(self.source["root"]["children"], [self.other])
+        tab = target["tabs"][-1]
+        self.assertEqual(tab["id"], tab["root"]["id"])
+        self.assertEqual(tab["root"]["children"], [self.pane])
+        self.assertNotIn("size", self.pane)
+
+    def test_move_lone_pane_keeps_its_tab_and_leaves_source_space(self):
+        target = {"id": "other", "tabs": []}
+        self.document["spaces"].append(target)
+        self.source["root"]["children"] = [self.pane]
+        self.tabs[:] = [self.source]
+        before = copy.deepcopy(self.source)
+        module.move_pane(self.document, {**self.request, "destinationSpace": "other"})
+        self.assertEqual(self.tabs, [])
+        self.assertEqual(target["tabs"], [before])
+
+    def test_missing_destination_space_leaves_layout_untouched(self):
+        before = copy.deepcopy(self.document)
+        with self.assertRaises(ValueError):
+            module.move_pane(self.document, {**self.request, "destinationSpace": "missing"})
+        self.assertEqual(self.document, before)

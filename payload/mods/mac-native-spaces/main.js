@@ -10,6 +10,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { overlayScroll } from "./overlay-scroll.js";
+import { bindSpaceDrop, startTabDrag, clearTabDrag } from "./space-drop.js";
 import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 
 function find(node, id) {
@@ -531,7 +532,7 @@ export default class Spaces extends View {
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
     const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
-    return v_flex()
+    const row = v_flex()
       .relative()
       .id(`space-${w.id}`)
       .px(8)
@@ -587,6 +588,7 @@ export default class Spaces extends View {
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
           .when(Boolean(fold), (el) => el.child(this.foldButton(w, fold, t))),
       );
+    return bindSpaceDrop(row, w, t);
   }
 
   // Folds or opens a space's nested tabs; folded, it says how many there are.
@@ -663,8 +665,10 @@ export default class Spaces extends View {
         const next = hovered ? tab.id : this.hoverTab === tab.id ? null : this.hoverTab;
         if (next !== this.hoverTab) { this.hoverTab = next; cx.notify(); }
       })
+      .on_mouse_down("left", (e) => startTabDrag(e, w.id, tab.id))
       .on_click((_e, cx) => {
         cx.stop_propagation();
+        clearTabDrag();
         if (!w.active) run("space.select", { id: w.id });
         run("tab.select", { id: tab.id });
       })
@@ -691,7 +695,7 @@ export default class Spaces extends View {
   }
 
   compact({ w, i }, t) {
-    return railCell(h_flex()
+    const row = h_flex()
       .id(`space-${w.id}`)
       .relative()
       .w(RAIL_CELL)
@@ -703,7 +707,8 @@ export default class Spaces extends View {
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
       .child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
-      .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
+      .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status)));
+    return railCell(bindSpaceDrop(row, w, t));
   }
 
   render() {
@@ -730,6 +735,9 @@ export default class Spaces extends View {
       if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
     }
     return v_flex().size_full().min_h(0).text_size(13.5)
+      .on_window_mouse_move(e => {
+        if (e.pressed_button !== "left") clearTabDrag();
+      })
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(12).font_semibold().text_color(t.muted)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
         .when(!collapsed, el => el.child("Spaces"))
