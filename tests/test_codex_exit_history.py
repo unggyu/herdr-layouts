@@ -40,3 +40,21 @@ class CodexExitHistoryTests(unittest.TestCase):
         with patch.object(sessions, "output") as read:
             self.assertIsNone(sessions.guest_exit_session("t3y", {"foreground": {"name": "codex"}}))
             read.assert_not_called()
+
+
+class ProtectedCodexTests(unittest.TestCase):
+    def test_protected_process_requires_exact_foreground_pty_and_ancestor(self):
+        process = {"pid": 52, "protected": True, "tty": "33000", "group": "52"}
+        term = {"pid": 51}
+        stat = ["S", "1", "51", "51", "33000", "52"]
+        with patch.dict(sessions.os.environ, {"HC_SESSION": "wsl-images"}), \
+             patch.object(sessions, "descendant", return_value=True) as descendant, \
+             patch.object(sessions.os, "readlink", return_value="/workspace"), \
+             patch.object(sessions.Path, "read_text", return_value="HC_TERMINAL_ID=t44\0HC_SESSION=wsl-images"):
+            self.assertIsNone(sessions.pane_process("t44", term, dict(process, tty="33001"), stat))
+            self.assertIsNone(sessions.pane_process("t44", term, dict(process, group="53"), stat))
+            descendant.assert_not_called()
+            self.assertIsNone(sessions.pane_process("t45", term, process, stat))
+            self.assertEqual(sessions.pane_process("t44", term, process, stat)["cwd"], "/workspace")
+            descendant.return_value = False
+            self.assertIsNone(sessions.pane_process("t44", term, process, stat))
