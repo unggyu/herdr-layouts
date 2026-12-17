@@ -1,11 +1,14 @@
 import { View, div } from "gpui-kit";
-import { nextCommand, focused, exec, appHome, run, notify, checking, window, panes, settings } from "herdr";
+import { nextCommand, focused, exec, appHome, run, notify, checking, window, panes, settings, shared, setShared } from "herdr";
+const CODEX_SCAN_INTERVAL = 30000;
+const CODEX_SCAN_STARTED = "wsl-clipboard.codex-scan-started";
+
 export default class WslClipboard extends View {
   init(_props, cx) {
     this.busy = false;
     if (!checking()) {
       cx.timer.after(500, cx => this.scanCodexSessions(cx));
-      cx.timer.every(30000, cx => this.scanCodexSessions(cx));
+      cx.timer.every(5000, cx => this.scanCodexSessions(cx));
     }
     cx.spawn(async (cx) => {
       for (;;) {
@@ -85,10 +88,16 @@ export default class WslClipboard extends View {
 
   scanCodexSessions(cx) {
     if (window()?.platform !== "windows") return;
+    const now = Date.now();
+    const last = shared(CODEX_SCAN_STARTED);
+    if (typeof last === "number" && last <= now && now - last < CODEX_SCAN_INTERVAL) return;
+    const bindings = Object.fromEntries(panes().filter(p => /^t[0-9a-z]+$/.test(p.terminal ?? ""))
+      .map(p => [p.terminal, p.pane]));
+    if (Object.keys(bindings).length === 0) return;
+    // Persist across view recreation and share between windows in this app home.
+    setShared(CODEX_SCAN_STARTED, now);
     cx.spawn(async () => {
       try {
-        const bindings = Object.fromEntries(panes().filter(p => /^t[0-9a-z]+$/.test(p.terminal ?? ""))
-          .map(p => [p.terminal, p.pane]));
         const result = await this.codexSessions("scan", [JSON.stringify(bindings)], 120000);
         if (result.code !== 0) throw new Error(result.stdout || result.stderr);
         if (result.stderr.trim()) console.warn(result.stderr.trim());
