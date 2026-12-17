@@ -1,6 +1,7 @@
 """Record Codex IDs for Windows Herdr terminals running WSL."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-from collect_codex import UUID, find_titles, processes, resolve
+from collect_codex import UUID, find_titles, load_threads, processes, resolve
 
 DATA = ROOT.parent.parent / "data" / "menu-files" / "codex-sessions"
 DB = DATA / "codex-sessions.sqlite"
@@ -24,6 +25,7 @@ HC = (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/herdr-core/hc.exe"
       if os.name == "nt" else (shutil.which("herdr-core") or shutil.which("hc") or "hc"))
 WSL = Path(os.environ.get("SystemRoot", "__WINDOWS_ROOT__")) / "System32/wsl.exe"
 FLAGS = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+SCAN_INTERVAL = 30
 TERMINAL = re.compile(r"t[0-9a-z]+")
 SHELLS = {"bash", "sh", "zsh", "fish", "dash", "ksh", "nu"}
 CODEX_EXIT = re.compile(
@@ -49,6 +51,8 @@ def migrate_data(source, destination):
 def connect(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path)
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 1:
+        return db
     db.executescript("""CREATE TABLE IF NOT EXISTS sessions (
         terminal TEXT, created INTEGER, session_id TEXT, seen INTEGER,
         PRIMARY KEY (terminal, created, session_id)
@@ -59,33 +63,60 @@ def connect(path):
     );
     CREATE TABLE IF NOT EXISTS session_titles (
         session_id TEXT PRIMARY KEY, title TEXT
-    );""")
+    );
+    PRAGMA user_version = 1;""")
     return db
 
 
-def save_titles(path, titles):
-    with closing(connect(path)) as db, db:
-        db.executemany("""INSERT INTO session_titles VALUES (?, ?)
-            ON CONFLICT (session_id) DO UPDATE SET title=excluded.title""",
-            ((session_id, title.strip()) for session_id, title in titles.items() if title and title.strip()))
+def persist_scan(path, bindings, records, titles):
+    if not bindings and not records and not titles:
+        return 0
+    with closing(connect(path)) as db:
+        db.execute("BEGIN")
+        current_panes = {(terminal, created): pane for terminal, created, pane in
+                         db.execute("SELECT terminal, created, pane FROM pane_bindings")}
+        current_titles = dict(db.execute("SELECT session_id, title FROM session_titles"))
+        latest = {(terminal, created): session for terminal, created, session in db.execute(
+            "SELECT terminal, created, session_id FROM sessions ORDER BY seen")}
+        db.commit()
 
+        bindings = [(address, created, pane) for (address, created), pane in bindings.items()
+                    if current_panes.get((address, created)) != pane]
+        titles = [(session, title.strip()) for session, title in titles.items()
+                  if title and title.strip() and current_titles.get(session) != title.strip()]
+        changed = []
+        stamp = time.time_ns()
+        for address, created, session in records:
+            if not UUID.fullmatch(session):
+                raise ValueError("Invalid Codex session ID")
+            key = (address, created)
+            if latest.get(key) != session:
+                changed.append((*key, session, stamp + len(changed)))
+                latest[key] = session
+        if not bindings and not titles and not changed:
+            return 0
 
-def record(path, terminal, created, session_id, title=None):
-    if not UUID.fullmatch(session_id):
-        raise ValueError("Invalid Codex session ID")
-    with closing(connect(path)) as db, db:
-        db.execute("""INSERT INTO sessions VALUES (?, ?, ?, ?)
-            ON CONFLICT (terminal, created, session_id) DO UPDATE SET seen=excluded.seen""",
-            (terminal, created, session_id, time.time_ns()))
-    if title:
-        save_titles(path, {session_id: title})
+        with db:
+            db.executemany("""INSERT INTO pane_bindings VALUES (?, ?, ?)
+                ON CONFLICT (terminal, created) DO UPDATE SET pane=excluded.pane
+                WHERE pane_bindings.pane IS NOT excluded.pane""", bindings)
+            db.executemany("""INSERT INTO session_titles VALUES (?, ?)
+                ON CONFLICT (session_id) DO UPDATE SET title=excluded.title
+                WHERE session_titles.title IS NOT excluded.title""", titles)
+            db.executemany("""INSERT INTO sessions VALUES (?, ?, ?, ?)
+                ON CONFLICT (terminal, created, session_id) DO UPDATE SET seen=excluded.seen
+                WHERE sessions.seen < excluded.seen""", changed)
+        return len(changed)
 
 
 def bind_pane(path, pane, terminal, created):
     with closing(connect(path)) as db, db:
-        db.execute("""INSERT INTO pane_bindings VALUES (?, ?, ?)
-            ON CONFLICT (terminal, created) DO UPDATE SET pane=excluded.pane""",
-            (terminal, created, pane))
+        existing = db.execute("SELECT pane FROM pane_bindings WHERE terminal=? AND created=?",
+                              (terminal, created)).fetchone()
+        if existing != (pane,):
+            db.execute("""INSERT INTO pane_bindings VALUES (?, ?, ?)
+                ON CONFLICT (terminal, created) DO UPDATE SET pane=excluded.pane
+                WHERE pane_bindings.pane IS NOT excluded.pane""", (terminal, created, pane))
 
 
 def history(path, pane, terminal, created):
@@ -168,13 +199,12 @@ def scan(panes, *, targets=None):
     addresses = [address for address in targets if TERMINAL.fullmatch(address)]
     with ThreadPoolExecutor(max_workers=6) as pool:
         terminals = {t["address"]: t for t in pool.map(inspect_terminal, addresses) if t}
-    for address, pane in panes.items():
-        if address in terminals:
-            bind_pane(DB, pane, address, terminals[address]["created"])
+    bindings = {(address, terminals[address]["created"]): pane
+                for address, pane in panes.items() if address in terminals and pane}
     unknown_titles = missing_titles(DB)
     terminals = {address: term for address, term in terminals.items() if "screen_text" in term}
     if not terminals and not unknown_titles:
-        return 0
+        return persist_scan(DB, bindings, [], {})
 
     raw = output(WSL, "--list", "--running", "--quiet")
     distros = raw.decode("utf-16-le" if b"\0" in raw else "utf-8").lstrip("\ufeff").splitlines()
@@ -185,7 +215,8 @@ def scan(panes, *, targets=None):
         cache = json.loads(cache_path.read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
         cache = {}
-    count = 0
+    records, titles = [], {}
+    old_cache = cache.copy()
     for distro in filter(None, map(str.strip, distros)):
         if distro.startswith("docker-"):
             continue
@@ -198,17 +229,18 @@ def scan(panes, *, targets=None):
             print(f"Codex inventory failed in {distro}: {error}", file=sys.stderr)
             continue
         cache[distro] = {key: result[key] for key in ("boot_id", "process_cache")}
-        if result.get("titles"):
-            save_titles(DB, result["titles"])
+        titles.update(result.get("titles", {}))
         for row in result["records"]:
-            address = row["terminal"]
-            if row["session_id"] and address in terminals:
-                record(DB, address, terminals[address]["created"], row["session_id"], row.get("title"))
-                count += 1
-    temporary = cache_path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(cache), encoding="utf-8")
-    temporary.replace(cache_path)
-    return count
+            address, session = row["terminal"], row["session_id"]
+            if session and address in terminals:
+                records.append((address, terminals[address]["created"], session))
+                if row.get("title"):
+                    titles[session] = row["title"]
+    if cache != old_cache:
+        temporary = cache_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(cache), encoding="utf-8")
+        temporary.replace(cache_path)
+    return persist_scan(DB, bindings, records, titles)
 
 
 def descendant(pid, root):
@@ -279,15 +311,34 @@ def guest_exit_session(address, term):
 def scan_guest(panes, targets):
     import fcntl
 
-    DATA.mkdir(parents=True, exist_ok=True)
-    with (DATA / "scan.lock").open("a+b") as lock:
+    # Keep scheduling traffic on the guest filesystem. The history database
+    # stays shared with the Windows-side menus and earlier installations.
+    profile = f"{DATA.absolute()}:{os.environ.get('HC_SESSION', 'default')}"
+    key = hashlib.sha256(profile.encode()).hexdigest()[:24]
+    lock_dir = Path.home() / ".cache" / "herdr-codex-scan"
+    lock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (lock_dir / key).open("a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | (0 if targets is not None else fcntl.LOCK_NB))
         except BlockingIOError:
             return 0
+        if targets is None:
+            now = time.monotonic()
+            lock.seek(0)
+            try:
+                last = float(lock.read())
+            except ValueError:
+                last = now - SCAN_INTERVAL
+            if 0 <= now - last < SCAN_INTERVAL:
+                return 0
+            lock.seek(0)
+            lock.truncate()
+            lock.write(str(now))
+            lock.flush()
         addresses = targets if targets is not None else list(panes)
         codex = processes(include_protected=True)
-        recorded = 0
+        thread_cache = {}
+        bindings, records, titles = {}, [], {}
         for address in addresses:
             try:
                 term = get_terminal(address)
@@ -297,7 +348,7 @@ def scan_guest(panes, targets):
                 continue
             created = term["created_ms"]
             if pane := panes.get(address):
-                bind_pane(DB, pane, address, created)
+                bindings[address, created] = pane
             try:
                 pane_stat = Path(f"/proc/{term['pid']}/stat").read_text().rsplit(")", 1)[1].split()
             except OSError:
@@ -310,10 +361,13 @@ def scan_guest(panes, targets):
                         term["screen_text"] = output(HC, "read", address, "--lines", "0", timeout=3).decode("utf-8", "replace")
                     except (OSError, subprocess.SubprocessError):
                         term["screen_text"] = ""
-                resolved, _ = resolve(proc, term)
+                home = proc["env"].get("CODEX_HOME", str(Path.home() / ".codex"))
+                if home not in thread_cache:
+                    thread_cache[home] = load_threads(home)
+                resolved, _ = resolve(proc, term, rows=thread_cache[home])
                 if resolved:
-                    record(DB, address, created, resolved["id"], resolved["name"] or resolved["title"])
-                    recorded += 1
+                    records.append((address, created, resolved["id"]))
+                    titles[resolved["id"]] = resolved["name"] or resolved["title"]
                     break
             else:
                 exited = guest_exit_session(address, term) if targets is not None else None
@@ -321,16 +375,16 @@ def scan_guest(panes, targets):
                     previous = history(DB, panes.get(address), address, created)
                     if not any(row["id"] == exited[0] for row in previous):
                         if get_terminal(address)["created_ms"] == created:
-                            record(DB, address, created, *exited)
-                            recorded += 1
+                            records.append((address, created, exited[0]))
+                            titles[exited[0]] = exited[1]
                     continue
                 if session := guest_shell_thread(term):
                     if not any(row["id"] == session for row in history(DB, panes.get(address), address, created)):
-                        titles = find_titles([str(Path.home() / ".codex")], {session})
-                        if session in titles:
-                            record(DB, address, created, session, titles[session])
-                            recorded += 1
-        return recorded
+                        found = find_titles([str(Path.home() / ".codex")], {session})
+                        if session in found:
+                            records.append((address, created, session))
+                            titles.update(found)
+        return persist_scan(DB, bindings, records, titles)
 
 
 def list_sessions(address, pane):
