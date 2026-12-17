@@ -1,5 +1,6 @@
 """Read-only WSL process/session inventory. No chat content is returned or saved."""
 import concurrent.futures
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -100,14 +101,21 @@ def disambiguate(home, candidates, screen):
     return matches[0] if len(matches) == 1 else None
 
 
-def resolve(proc, terminal):
-    home = proc["env"].get("CODEX_HOME", str(Path.home() / ".codex"))
+def load_threads(home):
     try:
-        db = sqlite3.connect(f"file:{home}/state_5.sqlite?mode=ro", uri=True, timeout=2)
-        db.row_factory = sqlite3.Row
-        rows = [dict(r) for r in db.execute("select id,title,name,cwd from threads where archived=0 and source in ('cli','vscode')")]
-        db.close()
+        with closing(sqlite3.connect(f"file:{home}/state_5.sqlite?mode=ro", uri=True, timeout=2)) as db:
+            db.row_factory = sqlite3.Row
+            return [dict(row) for row in db.execute(
+                "SELECT id, title, name, cwd FROM threads WHERE archived=0 AND source IN ('cli','vscode')")]
     except sqlite3.Error:
+        return None
+
+
+def resolve(proc, terminal, *, rows=None):
+    home = proc["env"].get("CODEX_HOME", str(Path.home() / ".codex"))
+    if rows is None:
+        rows = load_threads(home)
+    if rows is None:
         return None, "Codex session database unavailable"
     explicit = next((a for a in proc["argv"][1:] if UUID.fullmatch(a)), None)
     title = clean_title(terminal.get("title", ""))

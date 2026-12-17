@@ -58,3 +58,29 @@ class ProtectedCodexTests(unittest.TestCase):
             self.assertEqual(sessions.pane_process("t44", term, process, stat)["cwd"], "/workspace")
             descendant.return_value = False
             self.assertIsNone(sessions.pane_process("t44", term, process, stat))
+
+
+class ScanStorageTests(unittest.TestCase):
+    def test_repeated_observation_keeps_history_order_and_file_unchanged(self):
+        second = "01a278d3-814d-78f3-bbab-60f43ac8ff82"
+        key = ("t44", 123)
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "history.sqlite"
+            bindings = {key: "pane"}
+            titles = {THREAD: "First", second: "Second"}
+            self.assertEqual(sessions.persist_scan(db, bindings, [(*key, THREAD)], titles), 1)
+            self.assertEqual(sessions.persist_scan(db, bindings, [(*key, second)], titles), 1)
+            before = db.stat().st_mtime_ns
+            self.assertEqual(sessions.persist_scan(db, bindings, [(*key, second)], titles), 0)
+            self.assertEqual(db.stat().st_mtime_ns, before)
+            self.assertEqual([row["id"] for row in sessions.history(db, "pane", *key)], [second, THREAD])
+            self.assertEqual(sessions.persist_scan(db, bindings, [(*key, THREAD)], titles), 1)
+            self.assertEqual([row["id"] for row in sessions.history(db, "pane", *key)], [THREAD, second])
+
+    def test_existing_unversioned_history_is_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "history.sqlite"
+            with sqlite3.connect(db) as old:
+                old.execute("CREATE TABLE sessions (terminal TEXT, created INTEGER, session_id TEXT, seen INTEGER, PRIMARY KEY (terminal, created, session_id))")
+                old.execute("INSERT INTO sessions VALUES ('t44', 123, ?, 1)", (THREAD,))
+            self.assertEqual(sessions.history(db, "pane", "t44", 123), [{"id": THREAD, "title": None}])
