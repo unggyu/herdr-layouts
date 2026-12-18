@@ -507,7 +507,7 @@ def paste(targets, *, resume=False):
                 if resume:
                     if not empty_shell(address, current):
                         return address, None, False
-                    text = f"\x1b[200~codex --yolo resume {session_id}\x1b[201~"
+                    text = f"\x1b[200~codex resume {session_id}\x1b[201~"
                     items = [{"text": text}, {"key": "enter", "mods": 0}]
                 else:
                     items = [{"text": session_id}]
