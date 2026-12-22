@@ -30,10 +30,10 @@ export default class WslClipboard extends View {
               const counts = [`${data.pasted}개 ${request.resume ? "복원 시작" : "붙여넣음"}`];
               if (data.skipped) counts.push(`${request.resume ? "기록 없음 또는 사용 중" : "기록 없음"} ${data.skipped}개`);
               if (failed) counts.push(`입력 실패 ${failed}개`);
-              notify({title: request.resume ? "Codex 세션 복원 요청" : "Codex 세션 ID 붙여넣기", body: counts.join(" · "), level: failed ? "error" : "info"});
+              notify({title: request.resume ? "세션 복원 요청" : "세션 ID 붙여넣기", body: counts.join(" · "), level: failed ? "error" : "info"});
             }
           } catch (error) {
-            notify({title: "Codex 세션 ID 붙여넣기 실패", body: String(error?.message ?? error), level: "error"});
+            notify({title: "세션 작업 실패", body: String(error?.message ?? error), level: "error"});
           }
           continue;
         }
@@ -102,7 +102,7 @@ export default class WslClipboard extends View {
         if (result.code !== 0) throw new Error(result.stdout || result.stderr);
         if (result.stderr.trim()) console.warn(result.stderr.trim());
       } catch (error) {
-        console.error("Codex 세션 ID 수집 실패", String(error));
+        console.error("세션 ID 수집 실패", String(error));
       }
     });
   }
