@@ -1,4 +1,4 @@
-import { appHome, exec, machines, notify, panes, run, setShared, shared, spaces } from "herdr";
+import { appHome, exec, settings, machines, notify, panes, run, setShared, shared, spaces } from "herdr";
 
 export const PANE_DRAG = "pane-drag.source";
 
@@ -20,8 +20,9 @@ export async function movePane(drag, space, tab, target, cx) {
     destination: tab.id, beside: target?.pane,
   };
   try {
-    const result = await exec("__HERDR_PYTHON__", [
-      "-I", `${appHome()}/mods/wsl-clipboard/move_pane.py`, JSON.stringify(payload),
+    const home = settings()?.wsl ? appHome().replaceAll("\\", "/").replace(/^([a-z]):/i, (_, drive) => "/mnt/" + drive.toLowerCase()) : appHome();
+    const result = await exec(settings()?.wsl ? "/usr/bin/python3" : "__HERDR_PYTHON__", [
+      "-I", `${home}/mods/wsl-clipboard/move_pane.py`, JSON.stringify(payload),
     ], { timeout: 12000 });
     if (result.code !== 0) throw new Error(result.stderr.trim() || "The layout update failed.");
   } catch (error) {
@@ -76,7 +77,7 @@ export class PaneDrop {
 
   releaseGrip(e, cx) {
     const drag = shared(PANE_DRAG);
-    if (!drag?.grip) return;
+    if (!drag?.grip || !contains(e.bounds, e.position)) return;
     cx.timer.after(0, (cx) => {
       const drop = this.gripDrop;
       if (drop?.pressedAt === drag.pressedAt) this.gripDrop = null;
