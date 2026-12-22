@@ -9,6 +9,7 @@ import { v_flex } from "gpui-base";
 import { spaces, run } from "herdr";
 import { C, unit, root, icon, openMenu, openDialog, perform, sfx } from "./kit.js";
 import { closeSpaceAsk } from "./taskbar.js";
+import { bindSpaceDrop } from "./space-drop.js";
 
 export default class Desktop {
   init() {
@@ -18,7 +19,7 @@ export default class Desktop {
   item(u, key, ico, text, o = {}) {
     const on = o.selected ?? this.sel === key;
     const badge = o.badge;
-    return v_flex()
+    const item = v_flex()
       .id(`dk-${key}`)
       .flex_none()
       .w(u(76))
@@ -68,6 +69,7 @@ export default class Desktop {
           .when(on, (el) => el.bg(C.navy))
           .child(text),
       );
+    return o.space ? bindSpaceDrop(item, o.space, { selected: C.navy, accent: C.white }) : item;
   }
 
   render(_cx) {
@@ -79,6 +81,7 @@ export default class Desktop {
       this.item(u, "bin", "bin", "Recycle Bin", { open: () => openDialog("bin", {}) }),
       ...all.map((s) =>
         this.item(u, s.id, s.machine ? "netfolder" : s.active ? "folder-open" : "folder", s.name, {
+          space: s,
           selected: s.active,
           badge: badgeOf(s),
           open: () => run("space.select", { id: s.id }),

@@ -38,6 +38,19 @@ def install(args):
         if not isinstance(keys.get(section, {}), dict):
             raise RuntimeError('Invalid keys.json section: '+section)
         keys.setdefault(section, {}).update(bindings)
+
+    # Herdr checks the terminal section before layout bindings. Keep the stock
+    # actions available as global fallbacks so the layout can handle WSL paste.
+    terminal_keys = keys.setdefault('terminal', {})
+    if not isinstance(terminal_keys, dict):
+        raise RuntimeError('Invalid keys.json section: terminal')
+    for shortcut, stock_action in (
+        ('ctrl-v', 'terminal.paste_image'),
+        ('ctrl-shift-v', 'terminal.paste'),
+    ):
+        if terminal_keys.get(shortcut) == stock_action:
+            keys['global'].setdefault(shortcut, stock_action)
+            del terminal_keys[shortcut]
     backup = app_home/'backups'/(layout_name+'-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
     def save_existing(path, relative):
         if path.is_file():
