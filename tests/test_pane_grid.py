@@ -57,23 +57,26 @@ def grid_slots(node, width, height, x=0, y=0):
 
 
 class PaneGridTests(unittest.TestCase):
-    def test_four_column_and_eight_column_breakpoints(self):
-        for count, columns, rows, extended in [
-            (4, 4, 1, []),
-            (5, 4, 2, [2, 3, 4]),
-            (7, 4, 2, [4]),
-            (8, 8, 1, []),
-            (9, 8, 2, list(range(2, 9))),
-            (16, 8, 2, []),
-            (17, 8, 3, list(range(10, 17))),
-        ]:
+    def test_row_growth_and_pane_positions(self):
+        upper = [1, 2, 3, 4, 9, 11, 13, 15]
+        lower = [5, 6, 7, 8, 10, 12, 14, 16]
+        for count in range(1, 26):
             with self.subTest(count=count):
+                expected = [
+                    [index for index in row if index <= count]
+                    for row in (upper, lower, list(range(17, 25)), [25])
+                ]
+                expected = [row for row in expected if row]
+                columns = max(map(len, expected))
                 panes = [pane(index) for index in range(1, count + 1)]
                 root = grid.grid_root(split("tab", "row", []), panes)
-                self.assertEqual(grid_slots(root, columns, rows), {
-                    f"p{index}": ((index - 1) % columns, (index - 1) // columns, 1, 2 if index in extended else 1)
-                    for index in range(1, count + 1)
-                })
+                slots = grid_slots(root, columns, len(expected))
+                positions = {
+                    f"p{index}": (column, row, 1, 2 if row == len(expected) - 2
+                                  and column >= len(expected[-1]) else 1)
+                    for row, indexes in enumerate(expected) for column, index in enumerate(indexes)
+                }
+                self.assertEqual(slots, positions)
 
     def test_existing_uneven_splits_become_one_equal_row(self):
         tab = tab_with_children([pane(1), split("split", "row", [pane(2), pane(3)])])
@@ -83,27 +86,30 @@ class PaneGridTests(unittest.TestCase):
             self.assertEqual(cell, {**pane(index), "size": {"weight": 1}})
         self.assertEqual(arrange(tab, ["p1", "p2", "p3"]), "ok")
 
-    def test_ninth_pane_appends_to_a_new_row_even_if_split_in_the_middle(self):
-        tab = tab_with_children([pane(1), pane(9), *map(pane, range(2, 9))])
-        ids = [f"p{i}" for i in range(1, 10)]
-        self.assertEqual(arrange(tab, ids, ["p9"]), "changed")
-        slots = grid_slots(tab["root"], 8, 2)
-        self.assertEqual(slots["p1"], (0, 0, 1, 1))
-        self.assertEqual(slots["p9"], (0, 1, 1, 1))
-        self.assertEqual(slots["p2"], (1, 0, 1, 2))
-        self.assertEqual(arrange(tab, ids), "ok")
+    def test_append_alternates_rows_even_if_split_in_the_middle(self):
+        tab = tab_with_children(list(map(pane, range(1, 9))))
+        ids = [f"p{i}" for i in range(1, 9)]
+        arrange(tab, ids)
+        for index in range(9, 18):
+            ident = f"p{index}"
+            ids.append(ident)
+            tab["root"]["children"].insert(1, pane(index))
+            self.assertEqual(arrange(tab, ids, [ident]), "changed")
+            columns = min(8, 5 + (index - 9) // 2)
+            slots = grid_slots(tab["root"], columns, 3 if index == 17 else 2)
+            expected = (0, 2) if index == 17 else (columns - 1, (index - 9) % 2)
+            self.assertEqual(slots[ident][:2], expected)
+            self.assertEqual(arrange(tab, ids), "ok")
 
-    def test_removing_a_pane_fills_the_preceding_row(self):
+    def test_removing_ninth_pane_keeps_two_full_rows(self):
         tab = tab_with_children(list(map(pane, range(1, 10))))
         arrange(tab, [f"p{i}" for i in range(1, 10)])
-        first_column = tab["root"]["children"][0]
-        # Herdr collapses a column with one pane left.
-        tab["root"]["children"][0] = first_column["children"][1]
-        ids = [f"p{i}" for i in range(2, 10)]
+        tab["root"]["children"].pop()
+        ids = [f"p{i}" for i in range(1, 9)]
         self.assertEqual(arrange(tab, ids), "changed")
-        self.assertEqual(tab["root"]["type"], "row")
-        self.assertEqual([cell["id"] for cell in tab["root"]["children"]], ids)
-        self.assertNotIn(grid.GRID_ORDER, tab)
+        self.assertEqual(tab["root"]["type"], "column")
+        self.assertEqual([len(row["children"]) for row in tab["root"]["children"]], [4, 4])
+        self.assertEqual([cell["id"] for cell in grid.pane_nodes(tab["root"])], ids)
 
     def test_next_split_keeps_the_previous_bottom_pane_in_place(self):
         tab = tab_with_children(list(map(pane, range(1, 6))))
