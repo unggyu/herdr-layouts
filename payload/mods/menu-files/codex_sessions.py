@@ -1,4 +1,4 @@
-"""Record Codex IDs for Windows Herdr terminals running WSL."""
+"""Record Codex and Claude Code session IDs for Herdr terminals running WSL."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import hashlib
@@ -17,7 +17,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-from collect_codex import UUID, find_titles, load_threads, processes, resolve
+from collect_codex import UUID, claude_home, find_titles, load_threads, processes, resolve, resolve_claude
 
 DATA = ROOT.parent.parent / "data" / "menu-files" / "codex-sessions"
 DB = DATA / "codex-sessions.sqlite"
@@ -28,9 +28,10 @@ FLAGS = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {
 SCAN_INTERVAL = 30
 TERMINAL = re.compile(r"t[0-9a-z]+")
 SHELLS = {"bash", "sh", "zsh", "fish", "dash", "ksh", "nu"}
-CODEX_EXIT = re.compile(
-    r"^(?:To reconnect, run:|To continue this session, run:)[ \t]*\n"
-    r"[ \t]+codex resume ([a-f0-9-]{36})[ \t]*$",
+RESUME_COMMANDS = {"codex": "codex resume", "claude": "claude --resume"}
+EXIT_BANNER = re.compile(
+    r"^(?:(?:To reconnect, run:|To continue this session, run:)[ \t]*\n[ \t]+(codex) resume"
+    r"|To resume, run:[ \t]*(?:\n[ \t]*)?(claude) --resume) ([a-f0-9-]{36})[ \t]*$",
     re.MULTILINE,
 )
 
@@ -51,20 +52,33 @@ def migrate_data(source, destination):
 def connect(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path)
-    if db.execute("PRAGMA user_version").fetchone()[0] >= 1:
-        return db
-    db.executescript("""CREATE TABLE IF NOT EXISTS sessions (
-        terminal TEXT, created INTEGER, session_id TEXT, seen INTEGER,
-        PRIMARY KEY (terminal, created, session_id)
-    );
-    CREATE TABLE IF NOT EXISTS pane_bindings (
-        terminal TEXT, created INTEGER, pane TEXT,
-        PRIMARY KEY (terminal, created)
-    );
-    CREATE TABLE IF NOT EXISTS session_titles (
-        session_id TEXT PRIMARY KEY, title TEXT
-    );
-    PRAGMA user_version = 1;""")
+    if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            # The menu and background scanner may open the database together.
+            if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+                tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                for name in ("sessions", "session_titles"):
+                    if name in tables:
+                        db.execute(f"ALTER TABLE {name} RENAME TO {name}_v1")
+                db.execute("""CREATE TABLE sessions (
+                    terminal TEXT, created INTEGER, provider TEXT, session_id TEXT, seen INTEGER,
+                    PRIMARY KEY (terminal, created, provider, session_id)
+                )""")
+                db.execute("""CREATE TABLE session_titles (
+                    provider TEXT, session_id TEXT, title TEXT, PRIMARY KEY (provider, session_id)
+                )""")
+                db.execute("""CREATE TABLE IF NOT EXISTS pane_bindings (
+                    terminal TEXT, created INTEGER, pane TEXT, PRIMARY KEY (terminal, created)
+                )""")
+                if "sessions" in tables:
+                    db.execute("""INSERT INTO sessions SELECT terminal, created, 'codex', session_id, seen
+                                  FROM sessions_v1""")
+                    db.execute("DROP TABLE sessions_v1")
+                if "session_titles" in tables:
+                    db.execute("INSERT INTO session_titles SELECT 'codex', session_id, title FROM session_titles_v1")
+                    db.execute("DROP TABLE session_titles_v1")
+                db.execute("PRAGMA user_version = 2")
     return db
 
 
@@ -75,24 +89,25 @@ def persist_scan(path, bindings, records, titles):
         db.execute("BEGIN")
         current_panes = {(terminal, created): pane for terminal, created, pane in
                          db.execute("SELECT terminal, created, pane FROM pane_bindings")}
-        current_titles = dict(db.execute("SELECT session_id, title FROM session_titles"))
-        latest = {(terminal, created): session for terminal, created, session in db.execute(
-            "SELECT terminal, created, session_id FROM sessions ORDER BY seen")}
+        current_titles = {(provider, session): title for provider, session, title in
+                          db.execute("SELECT provider, session_id, title FROM session_titles")}
+        latest = {(terminal, created): (provider, session) for terminal, created, provider, session in db.execute(
+            "SELECT terminal, created, provider, session_id FROM sessions ORDER BY seen")}
         db.commit()
 
         bindings = [(address, created, pane) for (address, created), pane in bindings.items()
                     if current_panes.get((address, created)) != pane]
-        titles = [(session, title.strip()) for session, title in titles.items()
-                  if title and title.strip() and current_titles.get(session) != title.strip()]
+        titles = [(*key, title.strip()) for key, title in titles.items()
+                  if title and title.strip() and current_titles.get(key) != title.strip()]
         changed = []
         stamp = time.time_ns()
-        for address, created, session in records:
-            if not UUID.fullmatch(session):
-                raise ValueError("Invalid Codex session ID")
+        for address, created, provider, session in records:
+            if provider not in RESUME_COMMANDS or not UUID.fullmatch(session):
+                raise ValueError("Invalid session")
             key = (address, created)
-            if latest.get(key) != session:
-                changed.append((*key, session, stamp + len(changed)))
-                latest[key] = session
+            if latest.get(key) != (provider, session):
+                changed.append((*key, provider, session, stamp + len(changed)))
+                latest[key] = (provider, session)
         if not bindings and not titles and not changed:
             return 0
 
@@ -100,11 +115,11 @@ def persist_scan(path, bindings, records, titles):
             db.executemany("""INSERT INTO pane_bindings VALUES (?, ?, ?)
                 ON CONFLICT (terminal, created) DO UPDATE SET pane=excluded.pane
                 WHERE pane_bindings.pane IS NOT excluded.pane""", bindings)
-            db.executemany("""INSERT INTO session_titles VALUES (?, ?)
-                ON CONFLICT (session_id) DO UPDATE SET title=excluded.title
+            db.executemany("""INSERT INTO session_titles VALUES (?, ?, ?)
+                ON CONFLICT (provider, session_id) DO UPDATE SET title=excluded.title
                 WHERE session_titles.title IS NOT excluded.title""", titles)
-            db.executemany("""INSERT INTO sessions VALUES (?, ?, ?, ?)
-                ON CONFLICT (terminal, created, session_id) DO UPDATE SET seen=excluded.seen
+            db.executemany("""INSERT INTO sessions VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (terminal, created, provider, session_id) DO UPDATE SET seen=excluded.seen
                 WHERE sessions.seen < excluded.seen""", changed)
         return len(changed)
 
@@ -123,13 +138,14 @@ def history(path, pane, terminal, created):
     if not path.is_file():
         return []
     with closing(connect(path)) as db:
-        rows = db.execute("""SELECT s.session_id, t.title FROM sessions s
+        rows = db.execute("""SELECT s.provider, s.session_id, t.title FROM sessions s
             LEFT JOIN pane_bindings p USING (terminal, created)
-            LEFT JOIN session_titles t USING (session_id)
+            LEFT JOIN session_titles t USING (provider, session_id)
             WHERE (s.terminal=? AND s.created=?) OR p.pane=?
-            GROUP BY s.session_id ORDER BY MAX(s.seen) DESC""",
+            GROUP BY s.provider, s.session_id ORDER BY MAX(s.seen) DESC""",
             (terminal, created, pane))
-        return [{"id": session_id, "title": title} for session_id, title in rows]
+        return [{"provider": provider, "id": session_id, "title": title}
+                for provider, session_id, title in rows]
 
 
 def missing_titles(path):
@@ -137,7 +153,8 @@ def missing_titles(path):
         return []
     with closing(connect(path)) as db:
         return [row[0] for row in db.execute("""SELECT DISTINCT s.session_id
-            FROM sessions s LEFT JOIN session_titles t USING (session_id) WHERE t.title IS NULL""")]
+            FROM sessions s LEFT JOIN session_titles t USING (provider, session_id)
+            WHERE s.provider = 'codex' AND t.title IS NULL""")]
 
 
 def output(*args, timeout=12, data=None):
@@ -226,16 +243,17 @@ def scan(panes, *, targets=None):
             result = json.loads(output(WSL, "-d", distro, "--exec", "/usr/bin/python3", script,
                                        timeout=90, data=json.dumps(request).encode("utf-8")))
         except (ValueError, OSError, subprocess.SubprocessError) as error:
-            print(f"Codex inventory failed in {distro}: {error}", file=sys.stderr)
+            print(f"Session inventory failed in {distro}: {error}", file=sys.stderr)
             continue
         cache[distro] = {key: result[key] for key in ("boot_id", "process_cache")}
-        titles.update(result.get("titles", {}))
+        titles.update({("codex", session): title for session, title in result.get("titles", {}).items()})
         for row in result["records"]:
             address, session = row["terminal"], row["session_id"]
             if session and address in terminals:
-                records.append((address, terminals[address]["created"], session))
+                provider = row["provider"]
+                records.append((address, terminals[address]["created"], provider, session))
                 if row.get("title"):
-                    titles[session] = row["title"]
+                    titles[provider, session] = row["title"]
     if cache != old_cache:
         temporary = cache_path.with_suffix(".tmp")
         temporary.write_text(json.dumps(cache), encoding="utf-8")
@@ -290,20 +308,32 @@ def guest_shell_thread(terminal):
 
 
 def guest_exit_session(address, term):
-    if (term.get("foreground") or {}).get("name") not in SHELLS:
+    if foreground_name(term) not in SHELLS:
         return None
     try:
         screen = json.loads(output(HC, "read", address, "--json", "--lines", "40", timeout=3))["text"]
         screen = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", screen).replace("\r\n", "\n")
         last = None
-        for match in CODEX_EXIT.finditer(screen):
-            last = match[1]
-        if not last or not UUID.fullmatch(last):
+        for match in EXIT_BANNER.finditer(screen):
+            last = match
+        if not last or not UUID.fullmatch(last[3]):
+            return None
+        session_id = last[3]
+        if last[2]:
+            shell = Path(f"/proc/{term['pid']}")
+            cwd = os.readlink(shell / "cwd")
+            env = dict(item.split("=", 1) for item in
+                       (shell / "environ").read_text().split("\0") if "=" in item)
+            project = re.sub(r"[^a-zA-Z0-9]", "-", cwd)
+            transcript = claude_home(env) / "projects" / project / f"{session_id}.jsonl"
+            if transcript.is_file():
+                return "claude", session_id, None
             return None
         home = Path.home() / ".codex" / "state_5.sqlite"
         with closing(sqlite3.connect(f"{home.as_uri()}?mode=ro", uri=True, timeout=2)) as db:
-            return db.execute("""SELECT id, COALESCE(NULLIF(name, ''), title) FROM threads
-                WHERE id = ? AND archived = 0 AND source IN ('cli', 'vscode')""", (last,)).fetchone()
+            row = db.execute("""SELECT id, COALESCE(NULLIF(name, ''), title) FROM threads
+                WHERE id = ? AND archived = 0 AND source IN ('cli', 'vscode')""", (session_id,)).fetchone()
+            return ("codex", *row) if row else None
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, sqlite3.Error):
         return None
 
@@ -336,7 +366,7 @@ def scan_guest(panes, targets):
             lock.write(str(now))
             lock.flush()
         addresses = targets if targets is not None else list(panes)
-        codex = processes(include_protected=True)
+        agents = processes(include_protected=True)
         thread_cache = {}
         bindings, records, titles = {}, [], {}
         for address in addresses:
@@ -353,37 +383,43 @@ def scan_guest(panes, targets):
                 pane_stat = Path(f"/proc/{term['pid']}/stat").read_text().rsplit(")", 1)[1].split()
             except OSError:
                 continue
-            candidates = [candidate for proc in codex
+            candidates = [candidate for proc in agents
                           if (candidate := pane_process(address, term, proc, pane_stat)) is not None]
             for proc in candidates:
-                if not any(UUID.fullmatch(arg) for arg in proc["argv"][1:]):
-                    try:
-                        term["screen_text"] = output(HC, "read", address, "--lines", "0", timeout=3).decode("utf-8", "replace")
-                    except (OSError, subprocess.SubprocessError):
-                        term["screen_text"] = ""
-                home = proc["env"].get("CODEX_HOME", str(Path.home() / ".codex"))
-                if home not in thread_cache:
-                    thread_cache[home] = load_threads(home)
-                resolved, _ = resolve(proc, term, rows=thread_cache[home])
+                provider = proc["provider"]
+                if provider == "claude":
+                    resolved = resolve_claude(proc)
+                else:
+                    if not any(UUID.fullmatch(arg) for arg in proc["argv"][1:]):
+                        try:
+                            term["screen_text"] = output(HC, "read", address, "--lines", "0", timeout=3).decode("utf-8", "replace")
+                        except (OSError, subprocess.SubprocessError):
+                            term["screen_text"] = ""
+                    home = proc["env"].get("CODEX_HOME", str(Path.home() / ".codex"))
+                    if home not in thread_cache:
+                        thread_cache[home] = load_threads(home)
+                    resolved, _ = resolve(proc, term, rows=thread_cache[home])
                 if resolved:
-                    records.append((address, created, resolved["id"]))
-                    titles[resolved["id"]] = resolved["name"] or resolved["title"]
+                    records.append((address, created, provider, resolved["id"]))
+                    titles[provider, resolved["id"]] = resolved["name"] or resolved["title"]
                     break
             else:
                 exited = guest_exit_session(address, term) if targets is not None else None
                 if exited:
+                    provider, session, title = exited
                     previous = history(DB, panes.get(address), address, created)
-                    if not any(row["id"] == exited[0] for row in previous):
+                    if not any(row["provider"] == provider and row["id"] == session for row in previous):
                         if get_terminal(address)["created_ms"] == created:
-                            records.append((address, created, exited[0]))
-                            titles[exited[0]] = exited[1]
+                            records.append((address, created, provider, session))
+                            titles[provider, session] = title
                     continue
                 if session := guest_shell_thread(term):
-                    if not any(row["id"] == session for row in history(DB, panes.get(address), address, created)):
+                    if not any(row["provider"] == "codex" and row["id"] == session
+                               for row in history(DB, panes.get(address), address, created)):
                         found = find_titles([str(Path.home() / ".codex")], {session})
                         if session in found:
-                            records.append((address, created, session))
-                            titles.update(found)
+                            records.append((address, created, "codex", session))
+                            titles["codex", session] = found[session]
         return persist_scan(DB, bindings, records, titles)
 
 
@@ -426,21 +462,23 @@ def tab_sessions(targets):
     return {"panes": rows}
 
 
-def empty_shell(terminal, term):
+def foreground_name(term):
     foreground = (term.get("foreground") or {}).get("name", "").lower()
-    if os.name == "nt":
-        shell = foreground == "wsl.exe"
-    else:
-        if not foreground and term.get("pid"):
-            # A shell with no foreground child may not have a foreground record.
-            proc = Path(f"/proc/{term['pid']}")
-            try:
-                fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
-                if fields[2] == fields[5]:
-                    foreground = (proc / "comm").read_text().strip()
-            except (OSError, IndexError):
-                return False
-        shell = foreground in SHELLS
+    if not foreground and os.name != "nt" and term.get("pid"):
+        # A shell with no foreground child may not have a foreground record.
+        proc = Path(f"/proc/{term['pid']}")
+        try:
+            fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+            if fields[2] == fields[5]:
+                foreground = (proc / "comm").read_text().strip()
+        except (OSError, IndexError):
+            pass
+    return foreground
+
+
+def empty_shell(terminal, term):
+    foreground = foreground_name(term)
+    shell = foreground == "wsl.exe" if os.name == "nt" else foreground in SHELLS
     if not shell:
         return False
     screen = output(HC, "read", terminal, "--lines", "0", timeout=4).decode("utf-8", "replace")
@@ -469,14 +507,19 @@ def paste(targets, *, resume=False):
             if "created" in target and target["created"] != str(created):
                 raise ValueError("터미널이 변경됐습니다. 메뉴를 다시 여세요.")
             rows = history(DB, pane, address, created)
-            if not rows:
-                if retry and "id" not in target and (os.name != "nt" or runs_wsl(term)):
-                    missing[address] = {**target, "created": str(created)}
+            if (retry and "id" not in target and (not rows or resume and os.name != "nt")
+                    and (os.name != "nt" or runs_wsl(term))):
+                missing[address] = {**target, "created": str(created)}
                 return
-            session_id = target.get("id", rows[0]["id"])
-            if not UUID.fullmatch(session_id) or all(row["id"] != session_id for row in rows):
+            if not rows and "id" not in target:
+                return
+            session_id = target.get("id") if "id" in target else rows[0]["id"]
+            provider = target.get("provider")
+            row = next((row for row in rows if row["id"] == session_id
+                        and (provider is None or row["provider"] == provider)), None)
+            if not row or not UUID.fullmatch(row["id"]):
                 raise ValueError("해당 세션 기록을 찾을 수 없습니다.")
-            ready[address] = (created, session_id)
+            ready[address] = (created, row)
         except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
             errors[address] = str(error)
 
@@ -498,7 +541,8 @@ def paste(targets, *, resume=False):
     connection = Conn()
     try:
         def send(item):
-            address, (created, session_id) = item
+            address, (created, row) = item
+            session_id = row["id"]
             try:
                 if resume or missing:
                     current = get_terminal(address)
@@ -507,7 +551,8 @@ def paste(targets, *, resume=False):
                 if resume:
                     if not empty_shell(address, current):
                         return address, None, False
-                    text = f"\x1b[200~codex resume {session_id}\x1b[201~"
+                    command = RESUME_COMMANDS[row["provider"]]
+                    text = f"\x1b[200~{command} {session_id}\x1b[201~"
                     items = [{"text": text}, {"key": "enter", "mods": 0}]
                 else:
                     items = [{"text": session_id}]
@@ -537,7 +582,7 @@ def main():
     if action == "paste":
         request = json.loads(args[0])
         return paste(request["targets"], resume=request.get("resume") is True)
-    raise ValueError("Invalid Codex session action")
+    raise ValueError("Invalid session action")
 
 
 if __name__ == "__main__":

@@ -26,11 +26,11 @@ function tabTargets(tab) {
     .map(({pane, terminal, name, title}) => ({pane, terminal, label: name || title}));
 }
 
-function codexItems(tab, paneTarget) {
+function sessionItems(tab, paneTarget) {
   return [
     ["모든 스페이스의 모든 탭 복원", "codex.resume-batch", {scope: "all"}],
     ["현재 탭 복원", "codex.resume-batch", {tab}],
-    ["Codex 세션 ID", "codex.sessions", paneTarget ?? {tab}],
+    ["세션 ID", "codex.sessions", paneTarget ?? {tab}],
   ];
 }
 
@@ -45,9 +45,9 @@ function items(p, git) {
       const parent = term?.parent && all.find((t) => t.address === term.parent);
       // Once they go to the program, Shift+right-click still opens this menu.
       const toProgram = term?.labels?.["herdr.right-click"] === "program";
-      const codex = tg.terminal && /^t[0-9a-z]+$/.test(tg.terminal) && window()?.platform === "windows";
+      const hasSessions = tg.terminal && /^t[0-9a-z]+$/.test(tg.terminal) && window()?.platform === "windows";
       return [
-        ...(codex ? codexItems(panes().find(pane => pane.pane === tg.pane)?.tab,
+        ...(hasSessions ? sessionItems(panes().find(pane => pane.pane === tg.pane)?.tab,
           {pane: tg.pane, terminal: tg.terminal}) : []),
         ...(tg.terminal ? [[`터미널 ID 복사: ${tg.terminal}`, "terminal.copy_id", { terminal: tg.terminal }]] : []),
         ["기본 앱으로 열기", "file.open", { terminal: tg.terminal }],
@@ -69,7 +69,7 @@ function items(p, git) {
     case "tab":
       return [
         ...(window()?.platform === "windows" && tabTargets(tg.id).length
-          ? codexItems(tg.id) : []),
+          ? sessionItems(tg.id) : []),
         ["Rename", "tab.rename", { id: tg.id }],
         ["New tab", "tab.new", { space: tg.space }],
         ["Close", "tab.close", { id: tg.id }],
@@ -112,7 +112,7 @@ export default class Menu extends View {
     this.at = 0;
     this.git = null;
     this.sessions = [];
-    this.sessionMessage = "Codex 세션 ID를 불러오는 중…";
+    this.sessionMessage = "세션 ID를 불러오는 중…";
     this.handle = cx.focus_handle();
     this.handle.focus();
     const p = props();
@@ -127,13 +127,13 @@ export default class Menu extends View {
           ], {timeout: 120000});
           const data = JSON.parse(result.stdout);
           if (result.code !== 0 || data.error) throw new Error(data.error || result.stderr);
-          this.sessions = data.sessions.map(({id, title}) => [
-            `${target.terminal} · ${title || "제목을 확인할 수 없음"}`, "codex.paste",
-            {...target, created: data.created, id},
+          this.sessions = data.sessions.map(({id, title, provider}) => [
+            `${target.terminal} · ${provider === "claude" ? "Claude Code" : "Codex"} · ${title || "제목을 확인할 수 없음"}`, "codex.paste",
+            {...target, created: data.created, id, provider},
           ]);
-          this.sessionMessage = "기록된 Codex 세션 ID가 없습니다.";
+          this.sessionMessage = "기록된 세션 ID가 없습니다.";
         } catch {
-          this.sessionMessage = "Codex 세션 ID를 불러오지 못했습니다.";
+          this.sessionMessage = "세션 ID를 불러오지 못했습니다.";
         }
         cx.notify();
       });
