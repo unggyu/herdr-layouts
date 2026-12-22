@@ -8,6 +8,7 @@ import time
 from uuid import NAMESPACE_URL, uuid5
 
 
+FIRST_ROW_COLUMNS = 4
 MAX_COLUMNS = 8
 GRID_ORDER = "herdr_layouts_grid_order"
 
@@ -24,34 +25,45 @@ def pane_nodes(node):
         yield from pane_nodes(child)
 
 
+def grid_rows(cells):
+    if len(cells) <= FIRST_ROW_COLUMNS:
+        return [cells]
+
+    # Fill the first 4-column grid, then add each new column top to bottom.
+    upper = cells[:FIRST_ROW_COLUMNS] + cells[2 * FIRST_ROW_COLUMNS:2 * MAX_COLUMNS:2]
+    lower = cells[FIRST_ROW_COLUMNS:2 * FIRST_ROW_COLUMNS] + cells[2 * FIRST_ROW_COLUMNS + 1:2 * MAX_COLUMNS:2]
+    return [upper, lower] + [
+        cells[start:start + MAX_COLUMNS] for start in range(2 * MAX_COLUMNS, len(cells), MAX_COLUMNS)
+    ]
+
+
 def grid_root(root, panes):
     cells = [{**pane, "size": {"weight": 1}} for pane in panes]
-    columns = 4 if len(cells) < MAX_COLUMNS else MAX_COLUMNS
-    if len(cells) <= columns:
+    groups = grid_rows(cells)
+    if len(groups) == 1:
         return {**root, "type": "row", "children": cells}
 
     def grid_node(name, axis, children, weight=1):
         ident = uuid5(NAMESPACE_URL, f"herdr-pane-grid/{root['id']}/{name}").hex
         return {"id": f"grid-{ident}", "type": axis, "children": children, "size": {"weight": weight}}
 
-    full_rows, remainder = divmod(len(cells), columns)
-    regular_rows = full_rows - 1 if remainder else full_rows
-    rows = [
-        grid_node(f"row-{row}", "row", cells[row * columns:(row + 1) * columns])
-        for row in range(regular_rows)
-    ]
-    if remainder:
-        # Combine the last two rows in one band. Only columns with an
-        # extra pane split vertically, and the others fill the band's height.
-        upper = cells[regular_rows * columns:full_rows * columns]
-        lower = cells[full_rows * columns:]
-        for index, pane in enumerate(lower):
-            upper[index] = grid_node(f"last-column-{index}", "column", [upper[index], pane])
-        if not rows:
-            return {**root, "type": "row", "children": upper}
-        rows.append(grid_node("last-two-rows", "row", upper, weight=2))
-    return {**root, "type": "column", "children": rows}
-
+    if len(groups[-1]) < len(groups[-2]):
+        # Split the first columns across the last two rows. The remaining
+        # panes span both rows, so the grid never contains blank slots.
+        upper, lower = groups[-2:]
+        band = [
+            grid_node(f"last-column-{index}", "column", [pane, lower[index]])
+            if index < len(lower) else pane
+            for index, pane in enumerate(upper)
+        ]
+        if len(groups) == 2:
+            return {**root, "type": "row", "children": band}
+        groups = groups[:-2]
+        last_band = [grid_node("last-two-rows", "row", band, weight=2)]
+    else:
+        last_band = []
+    rows = [grid_node(f"row-{index}", "row", row) for index, row in enumerate(groups)]
+    return {**root, "type": "column", "children": rows + last_band}
 
 def ordered_panes(tab, panes):
     order = tab.get(GRID_ORDER)
