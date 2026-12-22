@@ -19,15 +19,21 @@ def processes(*, include_protected=False):
             continue
         try:
             argv = [s.decode() for s in (path / "cmdline").read_bytes().split(b"\0") if s]
-            if not argv or Path(argv[0]).name != "codex":
+            if not argv:
                 continue
-            if any(s in argv[1:3] for s in ("app-server", "exec", "review", "exec-server")):
+            provider = Path(argv[0]).name.removesuffix(".exe")
+            if provider == "node" and len(argv) > 1 and Path(argv[1]).name in {"claude", "cli.js"}:
+                if Path(argv[1]).name == "claude" or "@anthropic-ai/claude-code" in argv[1]:
+                    provider = "claude"
+            if provider not in {"codex", "claude"}:
+                continue
+            if provider == "codex" and any(s in argv[1:3] for s in ("app-server", "exec", "review", "exec-server")):
                 continue
             stat = (path / "stat").read_text().rsplit(")", 1)[1].split()
-            if not int(stat[4]):
+            if not int(stat[4]) or (provider == "claude" and stat[2] != stat[5]):
                 continue
             proc = {"pid": int(path.name), "start": stat[19], "argv": argv,
-                    "tty": stat[4], "group": stat[2]}
+                    "tty": stat[4], "group": stat[2], "provider": provider}
             try:
                 if not os.readlink(path / "fd/0").startswith("/dev/pts/"):
                     continue
@@ -41,6 +47,27 @@ def processes(*, include_protected=False):
         except (OSError, UnicodeError, ValueError, IndexError):
             continue
     return result
+
+
+def claude_home(env):
+    return Path(env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def resolve_claude(proc):
+    # Claude Code writes a live registry entry keyed by its PID, including
+    # after /resume switches the session inside an existing process.
+    home = claude_home(proc["env"])
+    try:
+        metadata = json.loads((home / "sessions" / f"{proc['pid']}.json").read_text(encoding="utf-8"))
+        session_id = metadata["sessionId"]
+        if (metadata["pid"] == proc["pid"] and metadata.get("kind") == "interactive"
+                and str(metadata.get("procStart", proc["start"])) == proc["start"]
+                and isinstance(session_id, str) and UUID.fullmatch(session_id)):
+            title = metadata.get("name")
+            return {"id": session_id, "title": title if isinstance(title, str) else None, "name": None}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
 
 
 def windows_ancestors(proc):
@@ -169,7 +196,7 @@ def inventory(request):
     boot = kernel_boot + ':' + init_start
     roots = {int(t["pid"]): t for t in request.get("terminals", []) if t.get("pid")}
     cache = request.get("process_cache", {}) if request.get("boot_id") == boot else {}
-    procs = processes()
+    procs = processes() if roots else []
     mapped = []
     def map_one(proc):
         key = f"{proc['pid']}:{proc['start']}"
@@ -188,10 +215,11 @@ def inventory(request):
                 continue
             cache[key] = saved
             terminal = roots[saved["root_pid"]]
-            session, _ = resolve(proc, terminal)
+            provider = proc["provider"]
+            session = resolve_claude(proc) if provider == "claude" else resolve(proc, terminal)[0]
             if session:
                 mapped.append({"terminal": terminal["address"], "session_id": session["id"],
-                               "title": session["name"] or session["title"]})
+                               "provider": provider, "title": session["name"] or session["title"]})
     current = {f"{p['pid']}:{p['start']}" for p in procs}
     default_home = str(Path.home() / ".codex")
     homes = {default_home, os.environ.get("CODEX_HOME", default_home)}
