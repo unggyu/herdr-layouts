@@ -120,6 +120,19 @@ class CodexSessionsTest(unittest.TestCase):
             self.assertFalse(sessions.empty_shell("t1", {"foreground": {"name": "codex"}}))
             output.assert_not_called()
 
+    def test_resume_accepts_repainted_prompt_without_a_draft(self):
+        term = {"foreground": {"name": "bash"}}
+        prompt = b"ung@host:~/project with spaces$ "
+        with patch.object(sessions.os, "name", "posix"), \
+                patch.object(sessions, "output", side_effect=[
+                    prompt * 2,
+                    prompt * 2 + b"echo draft",
+                    prompt + b"user@other:~/folder$ ",
+                ]):
+            self.assertTrue(sessions.empty_shell("t1", term))
+            self.assertFalse(sessions.empty_shell("t1", term))
+            self.assertFalse(sessions.empty_shell("t1", term))
+
     def test_tab_lists_saved_ids_under_their_own_panes(self):
         with tempfile.TemporaryDirectory() as folder:
             db = Path(folder) / "history.sqlite"
