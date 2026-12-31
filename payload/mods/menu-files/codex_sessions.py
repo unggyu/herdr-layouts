@@ -485,7 +485,13 @@ def empty_shell(terminal, term):
     lines = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", screen).splitlines()
     prompt = next((line.strip() for line in reversed(lines) if line.strip()), "")
     # Never enter a command into a running tool or a shell with a visible draft.
-    return bool(re.fullmatch(r"(?:[\w.-]+@[\w.-]+:[^$#]*[#$]|(?:bash|sh)-[\d.]+[#$]|[❯%])", prompt))
+    # Core screen capture can join a prompt with its redraw on the same line.
+    # Accept only exact repeats, with no trailing draft text.
+    return bool(re.fullmatch(
+        r"(?P<ps1>[\w.-]+@[\w.-]+:[^$#]*[#$]|(?:bash|sh)-[\d.]+[#$]|[❯%])"
+        r"(?:[ \t]*(?P=ps1))*",
+        prompt,
+    ))
 
 
 def paste(targets, *, resume=False):
